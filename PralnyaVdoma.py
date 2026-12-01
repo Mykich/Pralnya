@@ -1613,7 +1613,7 @@ async def handle_atelier_consultation(message: Message, state: FSMContext):
     name = user.full_name
     telegram_id = user.id
     username = f"@{user.username}" if user.username else "—"
-    request_number = generate_consultation_number("AT")
+    request_number = generate_consultation_number("ATL")
 
     text = message.text or message.caption or "Фото без опису"
 
