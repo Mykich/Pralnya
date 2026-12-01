@@ -1,5 +1,13 @@
 import asyncio
 import os
+import time
+
+# Час у таблиці, нагадуваннях і графіку роботи — київський (Render працює в UTC).
+# На Windows (локальний запуск) TZ не чіпаємо: там CRT не розуміє "Europe/Kyiv".
+if os.name != "nt":
+    if not os.environ.get("TZ"):
+        os.environ["TZ"] = "Europe/Kyiv"
+    time.tzset()
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import hashlib
