@@ -464,6 +464,23 @@ order_process_kb = ReplyKeyboardMarkup(
     resize_keyboard=True,
 )
 
+from slots import pickup_slots, parse_slot, window_hours, BRING_MYSELF, OTHER_TIME  # noqa: E402
+
+PICKUP_PROMPT = (
+    "🕓 Коли Вам зручно передати речі?\n"
+    "У ЖК забираємо з квартири у два вікна: <b>ранок 08:00–09:30</b> або <b>вечір 19:00–20:00</b> (Пн–Сб).\n"
+    "Оберіть кнопкою нижче."
+)
+
+
+def pickup_kb():
+    slots = pickup_slots(datetime.now())
+    rows = [[KeyboardButton(text=t) for t in slots[i:i + 2]] for i in range(0, len(slots), 2)]
+    rows.append([KeyboardButton(text=BRING_MYSELF), KeyboardButton(text=OTHER_TIME)])
+    rows.append([KeyboardButton(text="🏠 Головне меню")])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
 MENU_BUTTONS = {
     "Здати речі",
     "Графік та доставка",
@@ -2080,11 +2097,7 @@ async def process_photo(message: Message, state: FSMContext):
     if message.text == "⏭️ Пропустити":
         await state.update_data(photo="")
 
-        await message.answer(
-            "🕓 Вкажіть, будь ласка, зручний день і час для забору речей.\n"
-            "Наприклад: <b>сьогодні після 19:00</b> або <b>завтра з 10:00 до 12:00</b>.",
-            reply_markup=order_process_kb,
-        )
+        await message.answer(PICKUP_PROMPT, reply_markup=pickup_kb())
 
         await state.set_state(OrderLaundry.time)
         return
@@ -2094,12 +2107,7 @@ async def process_photo(message: Message, state: FSMContext):
         photo_id = message.photo[-1].file_id
         await state.update_data(photo=photo_id)
 
-        await message.answer(
-            "✅ Фото додано до замовлення.\n\n"
-            "🕓 Вкажіть, будь ласка, зручний день і час для забору речей.\n"
-            "Наприклад: <b>сьогодні після 19:00</b> або <b>завтра з 10:00 до 12:00</b>.",
-            reply_markup=order_process_kb,
-        )
+        await message.answer("✅ Фото додано до замовлення.\n\n" + PICKUP_PROMPT, reply_markup=pickup_kb())
 
         await state.set_state(OrderLaundry.time)
         return
@@ -2124,7 +2132,17 @@ async def ask_phone(message: Message, state: FSMContext):
         )
         return
 
-    await state.update_data(time=message.text)
+    if message.text == OTHER_TIME:
+        await message.answer(
+            "✍️ Напишіть, будь ласка, зручний день і час.\n"
+            "Наприклад: <b>завтра після 19:00</b>. Адміністратор підтвердить.",
+            reply_markup=order_process_kb,
+        )
+        return
+    time_text = message.text
+    if time_text == BRING_MYSELF:
+        time_text = "Принесе сам (Пн–Пт до 19:00, Сб до 17:00)"
+    await state.update_data(time=time_text)
 
     user_data = await state.get_data()
     saved_phone = normalize_phone(user_data.get("phone", ""))
@@ -3865,6 +3883,47 @@ async def periodic_daily(hm: str, builder, name: str):
         await asyncio.sleep(60)
 
 
+async def periodic_pickup_reminders():
+    """
+    Раз на 5 хв: замовлення «Очікує», у яких в «Час» обране вікно (кнопкою), отримують нагадування
+    приблизно за 30 хв до початку вікна. Відмітка — колонка «Нагадування» (дописується праворуч, якщо її нема).
+    """
+    await asyncio.sleep(90)
+    while True:
+        try:
+            values = await asyncio.to_thread(sheet.get_all_values)
+            if values and len(values) > 1:
+                headers = values[0]
+                col = {name: get_or_create_column(sheet, headers, name) for name in
+                       ("Статус", "Час", "telegram_id", "Номер замовлення", "Нагадування")}
+                now = datetime.now()
+                for row_number, row in enumerate(values[1:], start=2):
+                    get = lambda k: row[col[k]].strip() if col[k] < len(row) else ""  # noqa: E731
+                    if get("Статус") not in ("", "Очікує") or get("Нагадування"):
+                        continue
+                    start = parse_slot(get("Час"), now)
+                    if not start or not (timedelta(0) < start - now <= timedelta(minutes=35)):
+                        continue
+                    chat_id = get("telegram_id")
+                    if not chat_id.isdigit():
+                        continue
+                    try:
+                        await bot.send_message(
+                            int(chat_id),
+                            f"⏰ Нагадуємо: сьогодні {window_hours(get('Час'))} заберемо Ваші речі "
+                            f"(замовлення {esc(get('Номер замовлення'))}).\n"
+                            "Будь ласка, підготуйте їх у пакеті. Якщо плани змінилися — напишіть нам "
+                            "через «Зв’язатися з нами».",
+                        )
+                        mark = now.strftime("%Y-%m-%d %H:%M")
+                    except (TelegramForbiddenError, TelegramBadRequest):
+                        mark = "не доставлено"
+                    await asyncio.to_thread(sheet.update_cell, row_number, col["Нагадування"] + 1, mark)
+        except Exception:
+            logging.error("Нагадування про забір не вдалися", exc_info=True)
+        await asyncio.sleep(300)
+
+
 class AdminAlertHandler(logging.Handler):
     """Збирає помилки з логу; periodic_alerts() раз на 10 хв надсилає адміну коротке зведення."""
 
@@ -3958,6 +4017,7 @@ async def main():
     asyncio.create_task(periodic_prices())
     asyncio.create_task(periodic_backup())
     asyncio.create_task(periodic_alerts())
+    asyncio.create_task(periodic_pickup_reminders())
     asyncio.create_task(periodic_daily(DIGEST_TIME, build_morning_digest, "Ранкове зведення"))
     asyncio.create_task(periodic_daily(EVENING_CHECK_TIME, build_evening_check, "Вечірня перевірка терміну"))
     
