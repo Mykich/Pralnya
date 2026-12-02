@@ -245,6 +245,7 @@ class ConsultationState(StatesGroup):
 
 class Broadcast(StatesGroup):
     waiting_text = State()
+    choose_segment = State()
 
 
 class Settings(StatesGroup):
@@ -465,6 +466,9 @@ order_process_kb = ReplyKeyboardMarkup(
 )
 
 from slots import pickup_slots, parse_slot, window_hours, BRING_MYSELF, OTHER_TIME  # noqa: E402
+from marketing import (  # noqa: E402
+    SEGMENTS, UNSUB_TEXT, OPT_OUT_COL, OPT_OUT_VALUE, segment_ids, is_opted_out, campaign_for, campaign_by_key,
+)
 
 PICKUP_PROMPT = (
     "🕓 Коли Вам зручно передати речі?\n"
@@ -1156,53 +1160,223 @@ async def back_to_admin_menu(message: Message, state: FSMContext):
     await message.answer("🔧 Повернення до адмін-меню:", reply_markup=admin_kb)
 
 
-@dp.message(F.text == "📣 Розсилка")
+@dp.message(F.text.in_({"📣 Розсилка", "📢 Новини"}))
 async def broadcast_menu(message: Message, state: FSMContext):
+    """Обидві кнопки ведуть в одну розсилку: текст → вибір сегмента → надсилання.
+    «📢 Новини» лише додає до тексту заголовок «📢 Новина:»."""
     if message.from_user.id not in ADMIN_IDS:
         return
+    await state.clear()
+    await state.update_data(bc_news=message.text == "📢 Новини")
     await message.answer(
-        "📝 Введіть текст новини для розсилки або натисніть <b>«🔙 Назад до адмін-меню»</b>:",
+        "📝 Введіть текст розсилки (можна <b>жирний</b>) або натисніть <b>«🔙 Назад до адмін-меню»</b>.\n"
+        "Далі оберете, кому надіслати. Відписані клієнти розсилку не отримають.",
         reply_markup=broadcast_menu_kb,
     )
     await state.set_state(Broadcast.waiting_text)
 
 
+def load_segments() -> dict:
+    clients = sheet_clients.get_all_records()
+    orders = sheet_orders.get_all_records()
+    return segment_ids(clients, orders, datetime.now().date())
+
+
+def segment_kb(prefix: str, counts: dict) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text=f"{label} ({counts.get(key, 0)})", callback_data=f"{prefix}:{key}")]
+            for key, label in SEGMENTS.items()]
+    rows.append([InlineKeyboardButton(text="✖️ Скасувати", callback_data=f"{prefix}:cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def unsub_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=UNSUB_TEXT, callback_data="unsub")]])
+
+
+def log_broadcast(text: str, count: int, segment: str, campaign: str = ""):
+    try:
+        try:
+            news_sheet = spreadsheet.worksheet("News")
+        except WorksheetNotFound:
+            news_sheet = spreadsheet.add_worksheet(title="News", rows="100", cols="5")
+        if not news_sheet.row_values(1):
+            news_sheet.append_row(["Дата", "Текст новини", "Кількість користувачів", "Сегмент", "Кампанія"])
+        news_sheet.append_row([datetime.now().strftime("%d.%m.%Y %H:%M"), text, count,
+                               SEGMENTS.get(segment, segment), campaign])
+    except Exception:
+        logging.error("Не вдалося записати розсилку в News", exc_info=True)
+
+
+async def send_to_segment(text: str, segment: str) -> tuple:
+    """Надсилає text клієнтам сегмента з кнопкою відписки. Повертає (надіслано, заблокували бота, помилки)."""
+    segments = await asyncio.to_thread(load_segments)
+    sent = blocked = failed = 0
+    for tg in segments.get(segment, []):
+        try:
+            await bot.send_message(int(tg), text, reply_markup=unsub_kb())
+            sent += 1
+        except TelegramForbiddenError:
+            blocked += 1
+        except Exception:
+            failed += 1
+            logging.error(f"Розсилка: не вдалося надіслати {tg}", exc_info=True)
+        await asyncio.sleep(0.05)  # Telegram: до ~30 повідомлень на секунду
+    return sent, blocked, failed
+
+
+def broadcast_report(sent: int, blocked: int, failed: int) -> str:
+    text = f"✅ Надіслано: {sent}."
+    if blocked:
+        text += f" Заблокували бота: {blocked}."
+    if failed:
+        text += f" Помилки: {failed} (деталі в журналі)."
+    return text
+
+
 @dp.message(Broadcast.waiting_text)
 async def process_broadcast(message: Message, state: FSMContext):
-    text = message.text.strip()
-
-    # 🔙 Назад
-    if text == "🔙 Назад до адмін-меню":
+    text = (message.html_text or "").strip()
+    if text in ("🔙 Назад до адмін-меню", "🔙", "/cancel") or not text:
         await state.clear()
-        await message.answer(
-            "↩️ Ви повернулись до адмін-панелі.", reply_markup=admin_kb
-        )
+        await message.answer("↩️ Ви повернулись до адмін-панелі.", reply_markup=admin_kb)
         return
-
+    data = await state.get_data()
+    if data.get("bc_news"):
+        text = f"📢 <b>Новина:</b>\n\n{text}"
     try:
-        client_sheet = client_gsheets.open("Pralnya").worksheet("Clients")
-        clients = client_sheet.get_all_records()
-        count = 0
+        segments = await asyncio.to_thread(load_segments)
+    except Exception:
+        logging.error("Розсилка: не вдалося прочитати клієнтів", exc_info=True)
+        await state.clear()
+        await message.answer("❗ Не вдалося прочитати таблицю клієнтів.", reply_markup=admin_kb)
+        return
+    await state.update_data(bc_text=text)
+    await state.set_state(Broadcast.choose_segment)
+    try:
+        await message.answer(text, reply_markup=unsub_kb())  # так це побачить клієнт
+    except TelegramBadRequest:
+        await state.clear()
+        await message.answer("❗ Telegram не прийняв форматування тексту. Спробуйте ще раз без спецсимволів.",
+                             reply_markup=admin_kb)
+        return
+    await message.answer("👆 Так виглядатиме повідомлення. Кому надіслати?",
+                         reply_markup=segment_kb("bc", {k: len(v) for k, v in segments.items()}))
 
-        for client in clients:
-            telegram_id = client.get("telegram_id")
-            if telegram_id:
-                try:
-                    await bot.send_message(chat_id=int(telegram_id), text=text)
-                    count += 1
-                except Exception as e:
-                    print(f"❌ Не вдалося надіслати повідомлення {telegram_id}: {e}")
-                    logging.error("Не вдалося надіслати повідомлення", exc_info=True)
 
-        await message.answer(
-            f"✅ Повідомлення надіслано {count} клієнтам.", reply_markup=admin_kb
-        )
-    except Exception as e:
-        print(f"❌ Помилка розсилки: {e}")
-        await message.answer("❗ Помилка при розсилці.", reply_markup=admin_kb)
-        logging.error("Помилка розсилки", exc_info=True)
-
+@dp.callback_query(F.data.startswith("bc:"), Broadcast.choose_segment)
+async def broadcast_segment_chosen(callback: CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer()
+        return
+    segment = callback.data.split(":", 1)[1]
+    data = await state.get_data()
     await state.clear()
+    await callback.message.edit_reply_markup(reply_markup=None)
+    if segment == "cancel" or segment not in SEGMENTS or not data.get("bc_text"):
+        await callback.answer("Скасовано")
+        await callback.message.answer("↩️ Розсилку скасовано.", reply_markup=admin_kb)
+        return
+    await callback.answer("Надсилаю…")
+    sent, blocked, failed = await send_to_segment(data["bc_text"], segment)
+    await asyncio.to_thread(log_broadcast, data["bc_text"], sent, segment)
+    await callback.message.answer(f"{SEGMENTS[segment]}. " + broadcast_report(sent, blocked, failed),
+                                  reply_markup=admin_kb)
+
+
+@dp.callback_query(F.data.startswith("bc:"))
+async def broadcast_segment_stale(callback: CallbackQuery):
+    """Кнопка від старої чернетки (бот перезапускався або розсилку вже надіслано)."""
+    await callback.answer("Ця чернетка вже неактуальна. Почніть розсилку заново.", show_alert=True)
+
+
+async def set_opt_out(tg_id: int, value: str) -> bool:
+    """Записує в Clients «Розсилки» (колонка дописується праворуч, якщо її нема). False — клієнта нема в Clients."""
+    def work():
+        headers = sheet_clients.row_values(1)
+        if OPT_OUT_COL in headers:
+            col = headers.index(OPT_OUT_COL) + 1
+        else:
+            col = len(headers) + 1
+            sheet_clients.update_cell(1, col, OPT_OUT_COL)
+        ids = sheet_clients.col_values(1)
+        for i, v in enumerate(ids[1:], start=2):
+            if str(v).strip() == str(tg_id):
+                sheet_clients.update_cell(i, col, value)
+                return True
+        return False
+    return await asyncio.to_thread(work)
+
+
+@dp.callback_query(F.data == "unsub")
+async def unsubscribe_pressed(callback: CallbackQuery):
+    try:
+        await set_opt_out(callback.from_user.id, OPT_OUT_VALUE)
+    except Exception:
+        logging.error("Відписка не вдалася", exc_info=True)
+        await callback.answer("Не вдалося, спробуйте пізніше", show_alert=True)
+        return
+    await callback.answer("Готово")
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(
+        "🔕 Ви відписалися від новин і пропозицій. Повідомлення про Ваші замовлення надходитимуть як і раніше.\n"
+        "Повернути новини: /news_on"
+    )
+
+
+@dp.message(Command("news_off"))
+async def news_off(message: Message):
+    await set_opt_out(message.from_user.id, OPT_OUT_VALUE)
+    await message.answer("🔕 Ви відписалися від новин і пропозицій. Повернути: /news_on")
+
+
+@dp.message(Command("news_on"))
+async def news_on(message: Message):
+    await set_opt_out(message.from_user.id, "")
+    await message.answer("🔔 Дякуємо! Ви знову отримуватимете наші новини. Відписатися: /news_off")
+
+
+async def propose_seasonal_campaign():
+    """У день сезонної кампанії надсилає адміністратору чернетку з кнопками; клієнтам — лише після «Надіслати»."""
+    found = campaign_for(datetime.now().date())
+    if not found or not ADMIN_IDS:
+        return
+    key, segment, text = found
+    segments = await asyncio.to_thread(load_segments)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"📤 Надіслати: {SEGMENTS[segment]} ({len(segments.get(segment, []))})",
+                              callback_data=f"sea:send:{key}")],
+        [InlineKeyboardButton(text="✖️ Пропустити", callback_data=f"sea:skip:{key}")],
+    ])
+    await bot.send_message(ADMIN_IDS[0], "🗓 <b>Сезонна розсилка на сьогодні.</b> Ось чернетка:")
+    await bot.send_message(ADMIN_IDS[0], text, reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("sea:"))
+async def seasonal_pressed(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer()
+        return
+    _, action, key = callback.data.split(":", 2)
+    await callback.message.edit_reply_markup(reply_markup=None)
+    found = campaign_by_key(key)
+    if action != "send" or not found:
+        await callback.answer("Пропущено")
+        return
+    _, segment, text = found
+    await callback.answer("Надсилаю…")
+    sent, blocked, failed = await send_to_segment(text, segment)
+    await asyncio.to_thread(log_broadcast, text, sent, segment, key)
+    await callback.message.answer(f"Сезонна розсилка «{key}». " + broadcast_report(sent, blocked, failed))
+
+
+async def periodic_seasonal():
+    while True:
+        await asyncio.sleep(seconds_until_hm(SEASONAL_TIME))
+        try:
+            await propose_seasonal_campaign()
+        except Exception:
+            logging.error("Сезонна розсилка не вдалася", exc_info=True)
+        await asyncio.sleep(60)
 
 
 # Клавиатура для возврата в админ-меню
@@ -3153,6 +3327,7 @@ async def backup_command(message: Message, state: FSMContext):
 # ---------- Ранкове зведення і контроль терміну (digest.py) ----------
 DIGEST_TIME = os.getenv("DIGEST_TIME", "07:45")
 EVENING_CHECK_TIME = os.getenv("EVENING_CHECK_TIME", "17:00")
+SEASONAL_TIME = os.getenv("SEASONAL_TIME", "10:00")
 
 
 def build_morning_digest() -> str:
@@ -3622,121 +3797,6 @@ async def personal_account(message: Message, state: FSMContext):
     await message.answer(text, reply_markup=account_kb)
 
 
-@dp.message(F.text == "📢 Новини")
-async def start_news(message: Message, state: FSMContext):
-    if message.from_user.id not in ADMIN_IDS:
-        return
-    await message.answer("📝 Введіть текст новини для розсилки або '🔙 Назад'.")
-    await state.set_state(News.waiting_text)
-
-
-@dp.message(News.waiting_text)
-async def send_news(message: Message, state: FSMContext):
-    text = message.text.strip()
-    if text in ["🔙", "/cancel"]:
-        await message.answer(
-            "↩️ Ви повернулись до адмін-панелі.", reply_markup=admin_kb
-        )
-        await state.clear()
-        return
-
-    try:
-        client_sheet = client_gsheets.open("Pralnya").worksheet("Clients")
-        clients = client_sheet.get_all_records()
-        count = 0
-
-        for client in clients:
-            telegram_id = client.get("telegram_id")
-            if telegram_id:
-                try:
-                    await bot.send_message(
-                        int(telegram_id), f"📢 <b>Новина:</b>\n\n{text}"
-                    )
-                    count += 1
-                except Exception as e:
-                    print(f"❌ Не вдалося надіслати {telegram_id}: {e}")
-                    logging.error("Не вдалося надіслати", exc_info=True)
-
-        # Сохраняем в лист "News"
-        try:
-            news_sheet = client_gsheets.open("Pralnya").worksheet("News")
-        except WorksheetNotFound:
-            news_sheet = client_gsheets.open("Pralnya").add_worksheet(
-                title="News", rows="100", cols="3"
-            )
-            news_sheet.append_row(["Дата", "Текст новини", "Кількість користувачів"])
-
-        news_sheet.append_row([datetime.now().strftime("%d.%m.%Y %H:%M"), text, count])
-
-        await message.answer(
-            f"✅ Новина надіслана {count} користувачам.", reply_markup=admin_kb
-        )
-    except Exception as e:
-        print(f"❌ Помилка при розсилці новини: {e}")
-        logging.error("Помилка при розсилці новини", exc_info=True)
-        await message.answer("❗ Помилка при надсиланні новини.", reply_markup=admin_kb)
-
-    await state.clear()
-
-
-@dp.message(F.text)
-async def chat_with_assistant(message: Message, state: FSMContext):
-    # Перевіряємо, чи не знаходиться клієнт зараз у процесі оформлення замовлення
-    current_state = await state.get_state()
-    if current_state is not None:
-        return
-
-    # Ігноруємо команди, щоб не ламати логіку (наприклад /start)
-    if message.text.startswith("/"):
-        return
-
-    # Захист: кнопки меню не відправляємо асистенту
-    if message.text in MENU_BUTTONS:
-        await message.answer(
-            "Будь ласка, скористайтесь кнопками меню 👇",
-            reply_markup=main_menu,
-        )
-        return
-
-    try:
-        # Показуємо статус "друкує...", поки асистент думає
-        await bot.send_chat_action(chat_id=message.chat.id, action="typing")
-        user = message.from_user
-        answer, actions = await ask_assistant(message.text, user.id, user.full_name or "", user.username or "")
-        # Відповідь — звичайний текст; екрануємо, бо бот надсилає з parse_mode=HTML
-        # (раніше символи < > & ламали відправку, а Markdown показувався як **)
-        if answer:
-            await message.answer(esc(answer), reply_markup=ai_buttons_kb(actions))
-        else:
-            await message.answer(AI_FALLBACK)
-    except Exception:
-        logging.error("Помилка AI-консультанта", exc_info=True)
-        await message.answer(AI_FALLBACK)
-
-
-@dp.callback_query(F.data.startswith("ai:"))
-async def ai_button_pressed(callback: CallbackQuery, state: FSMContext):
-    """Кнопка під відповіддю асистента працює так само, як відповідна кнопка меню."""
-    key = callback.data.split(":", 1)[1]
-    handlers = {
-        "order": start_order,
-        "price": open_price_menu,
-        "atelier": start_atelier_from_menu,
-        "contact": contact_info,
-    }
-    handler = handlers.get(key)
-    await callback.answer()
-    if not handler or not callback.message:
-        return
-    try:
-        await callback.message.edit_reply_markup(reply_markup=None)  # кнопки одноразові
-    except Exception:
-        pass
-    # Обробники меню чекають повідомлення від клієнта — підставляємо клієнта й текст кнопки меню
-    fake = callback.message.model_copy(update={"from_user": callback.from_user, "text": AI_BUTTONS[key][1]})
-    await handler(fake, state)
-
-
 async def send_winback_messages():
     """
     Раз на добу перевіряє клієнтів, які давно не робили замовлень (30+ днів),
@@ -3793,6 +3853,8 @@ async def send_winback_messages():
 
         for i, client_row in enumerate(clients, start=2):  # рядок 1 — заголовки
             tg_id = str(client_row.get("telegram_id", "")).strip()
+            if is_opted_out(client_row):
+                continue  # клієнт відписався від новин і пропозицій
             if not tg_id or tg_id not in last_order_date:
                 continue  # ще жодного замовлення — не наш кейс для winback
 
@@ -4021,6 +4083,7 @@ async def main():
     asyncio.create_task(periodic_pickup_reminders())
     asyncio.create_task(periodic_daily(DIGEST_TIME, build_morning_digest, "Ранкове зведення"))
     asyncio.create_task(periodic_daily(EVENING_CHECK_TIME, build_evening_check, "Вечірня перевірка терміну"))
+    asyncio.create_task(periodic_seasonal())
     
     # Настраиваем FastAPI-сервер uvicorn — саме він тримає порт живим для Render/АптаймБот
     port = int(os.environ.get("PORT", 8000))
