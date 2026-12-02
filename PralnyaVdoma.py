@@ -3132,6 +3132,33 @@ async def backup_command(message: Message, state: FSMContext):
     await send_backup(message.chat.id, silent=False)
 
 
+# ---------- Ранкове зведення і контроль терміну (digest.py) ----------
+DIGEST_TIME = os.getenv("DIGEST_TIME", "07:45")
+EVENING_CHECK_TIME = os.getenv("EVENING_CHECK_TIME", "17:00")
+
+
+def build_morning_digest() -> str:
+    from digest import morning_digest
+    return morning_digest(sheet.get_all_values(), atelier_sheet.get_all_values()[1:],
+                          b2b_sheet.get_all_values()[1:], datetime.now().date())
+
+
+def build_evening_check() -> str:
+    from digest import evening_check
+    return evening_check(sheet.get_all_values(), datetime.now().date())
+
+
+@dp.message(Command("plan"))
+async def plan_command(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    try:
+        await message.answer(await asyncio.to_thread(build_morning_digest))
+    except Exception as e:
+        logging.error("Зведення /plan не вдалося", exc_info=True)
+        await message.answer(f"❗ Не вдалося зібрати зведення: {esc(e)}")
+
+
 @dp.message(F.text == "📞 Написати адміну")
 async def send_admin_link(message: Message):
     await message.answer(
@@ -3813,6 +3840,31 @@ async def periodic_backup():
         await asyncio.sleep(60)
 
 
+def seconds_until_hm(hm: str) -> float:
+    hour, minute = (int(x) for x in hm.split(":"))
+    now = datetime.now()
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return (target - now).total_seconds()
+
+
+async def periodic_daily(hm: str, builder, name: str):
+    """Щодня о hm (Пн–Сб) надсилає першому адміністратору текст від builder(); порожній текст — нічого."""
+    while True:
+        await asyncio.sleep(seconds_until_hm(hm))
+        if datetime.now().weekday() == 6 or not ADMIN_IDS:  # неділя — вихідний
+            await asyncio.sleep(60)
+            continue
+        try:
+            text = await asyncio.to_thread(builder)
+            if text:
+                await bot.send_message(ADMIN_IDS[0], text)
+        except Exception:
+            logging.error(f"{name} не вдалося", exc_info=True)
+        await asyncio.sleep(60)
+
+
 class AdminAlertHandler(logging.Handler):
     """Збирає помилки з логу; periodic_alerts() раз на 10 хв надсилає адміну коротке зведення."""
 
@@ -3906,6 +3958,8 @@ async def main():
     asyncio.create_task(periodic_prices())
     asyncio.create_task(periodic_backup())
     asyncio.create_task(periodic_alerts())
+    asyncio.create_task(periodic_daily(DIGEST_TIME, build_morning_digest, "Ранкове зведення"))
+    asyncio.create_task(periodic_daily(EVENING_CHECK_TIME, build_evening_check, "Вечірня перевірка терміну"))
     
     # Настраиваем FastAPI-сервер uvicorn — саме він тримає порт живим для Render/АптаймБот
     port = int(os.environ.get("PORT", 8000))
