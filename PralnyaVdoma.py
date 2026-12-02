@@ -269,6 +269,11 @@ class ViewOrderPhoto(StatesGroup):
     waiting_order_number = State()
 
 
+class TeachAI(StatesGroup):
+    question = State()
+    answer = State()
+
+
 load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 
@@ -2869,15 +2874,131 @@ async def send_admin_reply(message: Message, state: FSMContext):
         await state.clear()
         return
 
+    sent = False
     try:
         await bot.send_message(
-            target_user_id, f"📬 Відповідь від адміністратора:\n\n{message.text}"
+            target_user_id, f"📬 Відповідь від адміністратора:\n\n{esc(message.text)}"
         )
-        await message.answer("✅ Повідомлення надіслано клієнту.")
+        sent = True
     except Exception as e:
-        await message.answer(f"❌ Не вдалося надіслати: {e}")
+        await message.answer(f"❌ Не вдалося надіслати: {esc(e)}")
     finally:
         await state.clear()
+    if sent:
+        # Запропонувати додати цю відповідь у базу знань AI-консультанта
+        _pending_faq_answers[message.from_user.id] = (message.text or "")[:1500]
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="📚 Додати в базу знань асистента", callback_data="faq:add")
+        ]])
+        await message.answer("✅ Повідомлення надіслано клієнту.", reply_markup=kb)
+
+
+# ---------- Навчання AI-консультанта: лист «AI_FAQ» ----------
+# Адміністратор додає перевірені відповіді (кнопкою після /reply_ або командою /faq).
+# API читає лист раз на 10 хв і дає ці відповіді асистенту. Вимкнути рядок — «ні» в колонці «Активно».
+AI_FAQ_SHEET = "AI_FAQ"
+AI_FAQ_HEADERS = ["Дата", "Питання", "Відповідь", "Додав", "Активно"]
+_pending_faq_answers = {}  # admin_id -> текст останньої відповіді клієнту
+
+
+def get_ai_faq_sheet():
+    try:
+        return spreadsheet.worksheet(AI_FAQ_SHEET)
+    except WorksheetNotFound:
+        ws = spreadsheet.add_worksheet(title=AI_FAQ_SHEET, rows=200, cols=len(AI_FAQ_HEADERS))
+        ws.append_row(AI_FAQ_HEADERS, value_input_option="RAW")
+        return ws
+
+
+def save_ai_faq(question: str, answer: str, author: str):
+    get_ai_faq_sheet().append_row(
+        [datetime.now().strftime("%Y-%m-%d %H:%M"), question.strip()[:500], answer.strip()[:1500], author, "так"],
+        value_input_option="RAW",
+    )
+
+
+@dp.callback_query(F.data == "faq:add")
+async def faq_from_reply(callback: CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer()
+        return
+    answer = _pending_faq_answers.get(callback.from_user.id)
+    if not answer:
+        await callback.answer("Відповідь не знайдено, скористайтеся /faq", show_alert=True)
+        return
+    await callback.answer()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await state.set_state(TeachAI.question)
+    await state.update_data(faq_answer=answer)
+    await callback.message.answer(
+        "📚 Напишіть питання так, як його спитав би будь-який клієнт (одним рядком).\n"
+        "Наприклад: «Чи можна попрати речі з шерстю тварин?»\n\nСкасувати: /cancel"
+    )
+
+
+@dp.message(Command("faq"))
+async def faq_command(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await state.set_state(TeachAI.question)
+    await state.update_data(faq_answer=None)
+    await message.answer(
+        "📚 Нова відповідь для AI-консультанта.\n"
+        "1/2. Напишіть питання клієнта одним рядком.\n\nСкасувати: /cancel"
+    )
+
+
+@dp.message(Command("cancel"), TeachAI.question)
+@dp.message(Command("cancel"), TeachAI.answer)
+async def faq_cancel(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("Скасовано.")
+
+
+@dp.message(TeachAI.question)
+async def faq_got_question(message: Message, state: FSMContext):
+    question = (message.text or "").strip()
+    if len(question) < 5:
+        await message.answer("Напишіть питання текстом, будь ласка.")
+        return
+    data = await state.get_data()
+    await state.update_data(faq_question=question)
+    await state.set_state(TeachAI.answer)
+    if data.get("faq_answer"):
+        await message.answer(
+            "2/2. Відповідь для бази (асистент казатиме це всім клієнтам):\n\n"
+            f"<i>{esc(data['faq_answer'])}</i>\n\n"
+            "Надішліть «+», щоб залишити так, або напишіть загальну відповідь без особистих деталей "
+            "(імен, номерів замовлень, дат)."
+        )
+    else:
+        await message.answer("2/2. Напишіть відповідь, яку асистент даватиме всім клієнтам.")
+
+
+@dp.message(TeachAI.answer)
+async def faq_got_answer(message: Message, state: FSMContext):
+    data = await state.get_data()
+    text = (message.text or "").strip()
+    answer = data.get("faq_answer") if text == "+" and data.get("faq_answer") else text
+    if not answer or len(answer) < 3:
+        await message.answer("Напишіть відповідь текстом, будь ласка.")
+        return
+    try:
+        await asyncio.to_thread(save_ai_faq, data.get("faq_question", ""), answer, message.from_user.full_name)
+    except Exception as e:
+        logging.error("AI_FAQ не збережено", exc_info=True)
+        await message.answer(f"❌ Не вдалося зберегти в таблицю: {esc(e)}")
+        await state.clear()
+        return
+    _pending_faq_answers.pop(message.from_user.id, None)
+    await state.clear()
+    await message.answer(
+        "✅ Додано в лист «AI_FAQ». Асистент почне так відповідати протягом 10 хвилин.\n"
+        "Виправити чи вимкнути — прямо в таблиці (колонка «Активно»: так / ні)."
+    )
 
 
 @dp.message(F.text == "📞 Написати адміну")
