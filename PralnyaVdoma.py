@@ -37,7 +37,7 @@ from datetime import datetime, timedelta
 from aiogram.filters import Command
 from aiogram.types import ReplyKeyboardRemove
 from datetime import datetime, timedelta
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BufferedInputFile
 from collections import Counter
 app = FastAPI()
 
@@ -3001,6 +3001,44 @@ async def faq_got_answer(message: Message, state: FSMContext):
     )
 
 
+# ---------- Резервна копія таблиці і сповіщення про збої ----------
+BACKUP_HOUR = int(os.getenv("BACKUP_HOUR", "3"))  # о 03:00 за Києвом (TZ сервісу — Europe/Kyiv)
+
+
+def export_spreadsheet_xlsx() -> bytes:
+    """Уся таблиця «Pralnya» (всі листи) одним файлом Excel через Google Drive."""
+    from gspread.utils import ExportFormat
+    return spreadsheet.export(ExportFormat.EXCEL)
+
+
+async def send_backup(chat_id: int, silent: bool = True) -> bool:
+    try:
+        data = await asyncio.to_thread(export_spreadsheet_xlsx)
+        name = f"Pralnya_{datetime.now().strftime('%Y-%m-%d_%H%M')}.xlsx"
+        await bot.send_document(
+            chat_id,
+            BufferedInputFile(data, filename=name),
+            caption="🗄 Резервна копія таблиці «Pralnya». Відновити: Google Таблиці → Файл → Імпорт.",
+            disable_notification=silent,
+        )
+        return True
+    except Exception as e:
+        logging.error(f"Резервна копія не вдалася: {e}", exc_info=True)
+        try:
+            await bot.send_message(chat_id, f"⚠️ Нічна копія таблиці не вдалася: {esc(e)}")
+        except Exception:
+            pass
+        return False
+
+
+@dp.message(Command("backup"))
+async def backup_command(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await message.answer("⏳ Готую копію таблиці…")
+    await send_backup(message.chat.id, silent=False)
+
+
 @dp.message(F.text == "📞 Написати адміну")
 async def send_admin_link(message: Message):
     await message.answer(
@@ -3665,6 +3703,87 @@ async def periodic_notify():
         await asyncio.sleep(300)  # каждые 5 минут
 
 
+def seconds_until(hour: int) -> float:
+    now = datetime.now()
+    target = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return (target - now).total_seconds()
+
+
+async def periodic_backup():
+    """Щоночі надсилає копію таблиці першому адміністратору (без звуку)."""
+    while True:
+        await asyncio.sleep(seconds_until(BACKUP_HOUR))
+        if ADMIN_IDS:
+            await send_backup(ADMIN_IDS[0], silent=True)
+        await asyncio.sleep(60)
+
+
+class AdminAlertHandler(logging.Handler):
+    """Збирає помилки з логу; periodic_alerts() раз на 10 хв надсилає адміну коротке зведення."""
+
+    def __init__(self):
+        super().__init__(level=logging.ERROR)
+        self.count = 0
+        self.last = ""
+
+    def emit(self, record):
+        try:
+            msg = record.getMessage()
+            # короткі обриви зв'язку з Telegram aiogram перепідключає сам — це не привід будити адміна
+            if record.name.startswith("aiogram") and ("Failed to fetch updates" in msg or "NetworkError" in msg):
+                return
+            self.count += 1
+            self.last = msg[:600]
+        except Exception:
+            pass
+
+
+alert_handler = AdminAlertHandler()
+logging.getLogger().addHandler(alert_handler)
+API_HEALTH_URL = os.getenv("API_HEALTH_URL", "https://mini-mrip.onrender.com/api/prices")
+
+
+async def api_is_up() -> bool:
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            async with session.head(API_HEALTH_URL) as resp:
+                return resp.status < 500
+    except Exception:
+        return False
+
+
+async def periodic_alerts():
+    """
+    Раз на 10 хв: якщо в логах бота були помилки — одне зведення адміну;
+    якщо API (Mini App, AI, ціни) двічі поспіль не відповідає — попередження, і окремо — коли знову працює.
+    """
+    await asyncio.sleep(120)
+    api_failures, api_down_reported = 0, False
+    while True:
+        lines = []
+        if alert_handler.count:
+            lines.append(f"⚠️ У боті {alert_handler.count} помилок за 10 хв. Остання:\n<code>{esc(alert_handler.last)}</code>")
+            alert_handler.count, alert_handler.last = 0, ""
+        if await api_is_up():
+            if api_down_reported:
+                lines.append("✅ API (Mini App, AI-консультант) знову працює.")
+            api_failures, api_down_reported = 0, False
+        else:
+            api_failures += 1
+            if api_failures >= 2 and not api_down_reported:
+                lines.append("🔴 API не відповідає вже ~20 хв: Mini App і AI-консультант можуть не працювати. "
+                             "Перевірте сервіс mini на Render (Logs / Events).")
+                api_down_reported = True
+        if lines and ADMIN_IDS:
+            try:
+                await bot.send_message(ADMIN_IDS[0], "\n\n".join(lines))
+            except Exception as e:
+                print(f"⚠️ Сповіщення адміну не надіслано: {e}")
+        await asyncio.sleep(600)
+
+
 async def run_bot_with_restart():
     """
     Polling з автоматичним самовідновленням. Раніше polling і веб-сервер
@@ -3692,6 +3811,8 @@ async def main():
     asyncio.create_task(check_consultation_statuses(bot))
     asyncio.create_task(periodic_winback())
     asyncio.create_task(periodic_prices())
+    asyncio.create_task(periodic_backup())
+    asyncio.create_task(periodic_alerts())
     
     # Настраиваем FastAPI-сервер uvicorn — саме він тримає порт живим для Render/АптаймБот
     port = int(os.environ.get("PORT", 8000))
