@@ -2447,10 +2447,12 @@ async def confirm_order(message: Message, state: FSMContext):
 
             if photo_file_id:
                 await bot.send_photo(
-                    chat_id=admin_id, photo=photo_file_id, caption=admin_text
+                    chat_id=admin_id, photo=photo_file_id, caption=admin_text,
+                    reply_markup=quick_status_kb(order_number),
                 )
             else:
-                await bot.send_message(chat_id=admin_id, text=admin_text)
+                await bot.send_message(chat_id=admin_id, text=admin_text,
+                                       reply_markup=quick_status_kb(order_number))
 
         except Exception as e:
             print(f"❌ Помилка надсилання адміну: {e}")
@@ -2589,10 +2591,12 @@ async def confirm_order_auto_phone(message: Message, state: FSMContext):
 
             if photo_file_id:
                 await bot.send_photo(
-                    chat_id=admin_id, photo=photo_file_id, caption=admin_text
+                    chat_id=admin_id, photo=photo_file_id, caption=admin_text,
+                    reply_markup=quick_status_kb(order_number),
                 )
             else:
-                await bot.send_message(chat_id=admin_id, text=admin_text)
+                await bot.send_message(chat_id=admin_id, text=admin_text,
+                                       reply_markup=quick_status_kb(order_number))
 
         except Exception as e:
             print(f"❌ Помилка надсилання адміну: {e}")
@@ -2891,6 +2895,95 @@ async def send_admin_reply(message: Message, state: FSMContext):
             InlineKeyboardButton(text="📚 Додати в базу знань асистента", callback_data="faq:add")
         ]])
         await message.answer("✅ Повідомлення надіслано клієнту.", reply_markup=kb)
+
+
+# ---------- Статус замовлення в одне натискання (кнопки під «Нове замовлення») ----------
+QUICK_STATUSES = ["🧺 В роботі", "🚚 Доставляється", "✅ Виконано", "❌ Скасовано"]
+
+
+def quick_status_kb(order_number, current=None):
+    """Кнопки статусів під повідомленням адміну. Такі самі кнопки ставить API (mini) під замовлення з Mini App."""
+    order_number = str(order_number or "")
+    if not order_number:
+        return None
+
+    def btn(i):
+        mark = "• " if QUICK_STATUSES[i] == current else ""
+        return InlineKeyboardButton(text=mark + QUICK_STATUSES[i], callback_data=f"qs:{i}:{order_number}")
+
+    return InlineKeyboardMarkup(inline_keyboard=[[btn(0), btn(1)], [btn(2), btn(3)]])
+
+
+def set_order_status(order_number: str, new_status: str) -> bool:
+    """Ставить статус замовленню в Лист1 (так само, як «Змінити статус» в адмінці). False — номер не знайдено."""
+    values = sheet.get_all_values()
+    if not values:
+        return False
+    headers = values[0]
+    number_col = headers.index("Номер замовлення")
+    status_col = headers.index("Статус") + 1
+    notified_col = headers.index("Повідомлено") + 1
+    for row_number, row in enumerate(values[1:], start=2):
+        if len(row) > number_col and row[number_col].strip() == order_number:
+            sheet.update_cell(row_number, status_col, new_status)
+            # як і в save_new_status: якщо НЕ виконано — скидаємо «Повідомлено» (її використовує нагадування)
+            if new_status != "✅ Виконано":
+                sheet.update_cell(row_number, notified_col, "")
+            return True
+    return False
+
+
+_notify_lock = asyncio.Lock()
+
+
+async def notify_now():
+    """Розсилка змін статусу клієнтам; замок не дає двом розсилкам іти одночасно (інакше — дублі)."""
+    if _notify_lock.locked():
+        return
+    async with _notify_lock:
+        await notify_completed_orders()
+
+
+@dp.callback_query(F.data.startswith("qs"))
+async def quick_status_pressed(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer()
+        return
+    try:
+        kind, rest = callback.data.split(":", 1)
+        if kind == "qsb":  # «Назад» після питання про скасування
+            await callback.message.edit_reply_markup(reply_markup=quick_status_kb(rest))
+            await callback.answer()
+            return
+        idx, order_number = rest.split(":", 1)
+        new_status = QUICK_STATUSES[int(idx)]
+    except (ValueError, IndexError):
+        await callback.answer("Невірна кнопка", show_alert=True)
+        return
+
+    if new_status == "❌ Скасовано" and kind == "qs":
+        await callback.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="❌ Так, скасувати", callback_data=f"qsc:{idx}:{order_number}"),
+            InlineKeyboardButton(text="↩️ Назад", callback_data=f"qsb:{order_number}"),
+        ]]))
+        await callback.answer("Точно скасувати замовлення? Клієнт отримає повідомлення.")
+        return
+
+    try:
+        found = await asyncio.to_thread(set_order_status, order_number, new_status)
+    except Exception:
+        logging.error("Швидка зміна статусу не вдалася", exc_info=True)
+        await callback.answer("❗ Не вдалося оновити таблицю", show_alert=True)
+        return
+    if not found:
+        await callback.answer(f"Замовлення {order_number} не знайдено в Лист1", show_alert=True)
+        return
+    try:
+        await callback.message.edit_reply_markup(reply_markup=quick_status_kb(order_number, new_status))
+    except TelegramBadRequest:
+        pass  # та сама розмітка — Telegram відповідає «message is not modified»
+    await callback.answer(f"✅ {new_status}. Клієнт отримає повідомлення за хвилину.")
+    asyncio.create_task(notify_now())
 
 
 # ---------- Навчання AI-консультанта: лист «AI_FAQ» ----------
@@ -3699,7 +3792,7 @@ async def periodic_winback():
 async def periodic_notify():
     await asyncio.sleep(15)
     while True:
-        await notify_completed_orders()
+        await notify_now()
         await asyncio.sleep(300)  # каждые 5 минут
 
 
