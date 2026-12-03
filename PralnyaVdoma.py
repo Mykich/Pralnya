@@ -37,7 +37,7 @@ from datetime import datetime, timedelta
 from aiogram.filters import Command
 from aiogram.types import ReplyKeyboardRemove
 from datetime import datetime, timedelta
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BufferedInputFile
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BufferedInputFile, FSInputFile
 from collections import Counter
 app = FastAPI()
 
@@ -399,6 +399,29 @@ LEGACY_BUTTONS = {
     "🏃 Принесу сам": "Принесу сам",
     "✍️ Інший час": "Інший час",
 }
+
+
+# Фірмові банери (стиль сайту, джерела й інструкція — tools/banners/README.md).
+# Перший раз файл вантажиться в Telegram, далі шлемо file_id з кешу. Якщо фото не
+# вдалося надіслати — клієнт отримає той самий текст звичайним повідомленням.
+BANNER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "banners")
+_banner_file_ids = {}
+
+
+async def send_banner(message: Message, key: str, caption: str, reply_markup=None):
+    path = os.path.join(BANNER_DIR, f"{key}.jpg")
+    if os.path.exists(path) and len(caption) <= 1024:
+        try:
+            sent = await message.answer_photo(
+                _banner_file_ids.get(key) or FSInputFile(path), caption=caption, reply_markup=reply_markup
+            )
+            if sent.photo:
+                _banner_file_ids[key] = sent.photo[-1].file_id
+            return sent
+        except Exception as e:
+            _banner_file_ids.pop(key, None)
+            logging.warning("Банер %s не надіслано: %s", key, e)
+    return await message.answer(caption, reply_markup=reply_markup)
 
 
 @dp.message.outer_middleware()
@@ -1792,7 +1815,9 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
     if start_arg == "atelier":
         await state.clear()
 
-        await message.answer(
+        await send_banner(
+            message,
+            "atelier",
             "<b>Консультація ательє</b>\n\n"
             "Опишіть, будь ласка, що потрібно зробити з річчю. "
             "Можна також надіслати фото, щоб майстер краще оцінив задачу.\n\n"
@@ -1840,7 +1865,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
             "та повернемо готовими до використання.\n\n"
             "Оберіть послугу в меню нижче."
         )
-        await message.answer(welcome_text, reply_markup=main_menu)
+        await send_banner(message, "welcome", welcome_text, reply_markup=main_menu)
 
 
 @dp.message(ConsultationState.atelier)
@@ -1928,7 +1953,9 @@ async def handle_atelier_consultation(message: Message, state: FSMContext):
 async def start_atelier_from_menu(message: Message, state: FSMContext):
     await state.clear()
 
-    await message.answer(
+    await send_banner(
+        message,
+        "atelier",
         "<b>Консультація ательє</b>\n\n"
         "Опишіть, будь ласка, що потрібно зробити з річчю. "
         "Можна також надіслати фото, щоб майстер краще оцінив задачу.\n\n"
@@ -2853,7 +2880,9 @@ async def confirm_order_auto_phone(message: Message, state: FSMContext):
 async def open_price_menu(message: Message, state: FSMContext):
     await state.clear()
 
-    await message.answer(
+    await send_banner(
+        message,
+        "price",
         "<b>Оберіть розділ прайсу:</b>\n\n"
         "Прання — повсякденні речі, прасування, додаткові послуги\n"
         "Верхній одяг — пуховики, куртки, пальта, взуття, аксесуари\n"
