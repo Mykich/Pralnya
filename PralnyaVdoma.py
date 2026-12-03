@@ -1868,7 +1868,12 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         await send_banner(message, "welcome", welcome_text, reply_markup=main_menu)
 
 
-@dp.message(ConsultationState.atelier)
+# Кнопка меню замість опису заявки — це не опис: заявку не створюємо, кнопка спрацьовує
+# як зазвичай (повторне «Заявка в ательє» просто ще раз показує підказку).
+CONSULTATION_SKIP = frozenset(MENU_BUTTONS - {"Головне меню"})
+
+
+@dp.message(ConsultationState.atelier, ~F.text.in_(CONSULTATION_SKIP))
 async def handle_atelier_consultation(message: Message, state: FSMContext):
     if message.text == "Головне меню":
         await state.clear()
@@ -1990,7 +1995,7 @@ async def start_b2b_from_menu(message: Message, state: FSMContext):
     await state.set_state(ConsultationState.b2b)
 
 
-@dp.message(ConsultationState.b2b)
+@dp.message(ConsultationState.b2b, ~F.text.in_(CONSULTATION_SKIP))
 async def handle_b2b_consultation(message: Message, state: FSMContext):
     if message.text == "Головне меню":
         await state.clear()
@@ -2242,6 +2247,11 @@ async def back_to_main_menu(message: Message, state: FSMContext):
 @dp.message(F.text == "Здати речі")
 async def start_order(message: Message, state: FSMContext):
     current_state = await state.get_state()
+
+    # Із незаповненої заявки в ательє / B2B переходимо до замовлення
+    if current_state in (ConsultationState.atelier.state, ConsultationState.b2b.state):
+        await state.clear()
+        current_state = None
 
     if current_state is not None:
         await message.answer(
