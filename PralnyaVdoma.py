@@ -3882,6 +3882,61 @@ async def personal_account(message: Message, state: FSMContext):
     await message.answer(text, reply_markup=account_kb)
 
 
+# Вільний текст -> AI-асистент. Має бути ОСТАННІМ обробником повідомлень (ловить будь-який
+# текст), тому стоїть після всіх кнопок. Випадково видалений у 8a52fe9 (PR #22), відновлено 2026-12-03.
+@dp.message(F.text)
+async def chat_with_assistant(message: Message, state: FSMContext):
+    # Клієнт посеред оформлення (замовлення, заявка тощо) — не заважаємо
+    if await state.get_state() is not None:
+        return
+
+    # Команди не чіпаємо (наприклад /start)
+    if message.text.startswith("/"):
+        return
+
+    # Кнопки меню асистенту не відправляємо
+    if message.text in MENU_BUTTONS:
+        await message.answer("Будь ласка, скористайтеся кнопками меню.", reply_markup=main_menu)
+        return
+
+    try:
+        # Статус «друкує…», поки асистент думає
+        await bot.send_chat_action(chat_id=message.chat.id, action="typing")
+        user = message.from_user
+        answer, actions = await ask_assistant(message.text, user.id, user.full_name or "", user.username or "")
+        # Відповідь — звичайний текст; екрануємо, бо бот надсилає з parse_mode=HTML
+        if answer:
+            await message.answer(esc(answer), reply_markup=ai_buttons_kb(actions))
+        else:
+            await message.answer(AI_FALLBACK)
+    except Exception:
+        logging.error("Помилка AI-консультанта", exc_info=True)
+        await message.answer(AI_FALLBACK)
+
+
+@dp.callback_query(F.data.startswith("ai:"))
+async def ai_button_pressed(callback: CallbackQuery, state: FSMContext):
+    """Кнопка під відповіддю асистента працює так само, як відповідна кнопка меню."""
+    key = callback.data.split(":", 1)[1]
+    handlers = {
+        "order": start_order,
+        "price": open_price_menu,
+        "atelier": start_atelier_from_menu,
+        "contact": contact_info,
+    }
+    handler = handlers.get(key)
+    await callback.answer()
+    if not handler or not callback.message or key not in AI_BUTTONS:
+        return
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)  # кнопки одноразові
+    except Exception:
+        pass
+    # Обробники меню чекають повідомлення від клієнта — підставляємо клієнта й текст кнопки меню
+    fake = callback.message.model_copy(update={"from_user": callback.from_user, "text": AI_BUTTONS[key][1]})
+    await handler(fake, state)
+
+
 async def send_winback_messages():
     """
     Раз на добу перевіряє клієнтів, які давно не робили замовлень (30+ днів),
