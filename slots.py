@@ -10,19 +10,19 @@ from typing import Optional
 
 WEEKDAYS_SHORT = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"]
 WINDOWS = {
-    "ранок": ("🌅", time(8, 0), "08:00–09:30"),
-    "вечір": ("🌙", time(19, 0), "19:00–20:00"),
+    "ранок": ("", time(8, 0), "08:00–09:30"),
+    "вечір": ("", time(19, 0), "19:00–20:00"),
 }
 LAST_BOOKING_BEFORE = timedelta(hours=1)  # вікно можна обрати не пізніше ніж за годину до початку
-BRING_MYSELF = "🏃 Принесу сам"
-OTHER_TIME = "✍️ Інший час"
+BRING_MYSELF = "Принесу сам"
+OTHER_TIME = "Інший час"
 SLOT_RE = re.compile(r"(\d{2})\.(\d{2}).*?(ранок|вечір)")
 
 
 def slot_label(day, window: str, today) -> str:
     icon, _, hours = WINDOWS[window]
     name = "Сьогодні" if day == today else ("Завтра" if day == today + timedelta(days=1) else WEEKDAYS_SHORT[day.weekday()])
-    return f"{icon} {name} {day.strftime('%d.%m')} · {window} {hours}"
+    return f"{icon} {name} {day.strftime('%d.%m')} · {window} {hours}".strip()
 
 
 def pickup_slots(now: datetime, count: int = 4) -> list:

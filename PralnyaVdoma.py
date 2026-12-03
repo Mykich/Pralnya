@@ -106,13 +106,24 @@ ORDER_COLUMNS = {
     "recognized": "Розпізнано",
 }
 
+# Тексти для клієнта: без емодзі, лише ✓ у підсумкових статусах (рішення 2026-12-03).
+# Ключі — значення статусу в таблиці, їх не змінюємо.
 STATUS_MESSAGES = {
-    "Очікує": "⏳ Ваше замовлення очікує обробки.",
-    "🧺 В роботі": "🧺 Ваше замовлення вже в роботі.",
-    "🚚 Доставляється": "🚚 Ваше замовлення вже доставляється.",
-    "✅ Виконано": "✅ Ваше замовлення виконано! Можете забрати його або очікуйте доставку 🧺",
-    "❌ Скасовано": "❌ Ваше замовлення скасовано.",
+    "Очікує": "Ваше замовлення очікує обробки.",
+    "🧺 В роботі": "Ваше замовлення вже в роботі.",
+    "🚚 Доставляється": "Ваше замовлення вже в дорозі до Вас.",
+    "✅ Виконано": "✓ Ваше замовлення виконано. Можете забрати його або очікуйте доставку.",
+    "❌ Скасовано": "Ваше замовлення скасовано.",
 }
+
+_LEADING_EMOJI = re.compile(
+    "^(?:[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u2190-\u21FF\u2300-\u23FF]\uFE0F?\\s*)+"
+)
+
+
+def client_status(status) -> str:
+    """Статус для клієнта без емодзі: «🧺 В роботі» → «В роботі»."""
+    return _LEADING_EMOJI.sub("", str(status or "")).strip()
 
 # --- ошибки ---
 logging.basicConfig(
@@ -318,10 +329,10 @@ async def ask_assistant(text: str, telegram_id, name: str = "", username: str = 
 
 # Кнопки під відповіддю асистента: ключ з API -> (підпис, текст кнопки меню, яку вона «натискає»)
 AI_BUTTONS = {
-    "order": ("🧺 Здати речі", "Здати речі"),
-    "price": ("📋 Прайс", "Прайс"),
-    "atelier": ("🧵 Заявка в ательє", "🧵 Заявка в ательє"),
-    "contact": ("✉️ Написати адміністратору", "Зв’язатися з нами"),
+    "order": ("Здати речі", "Здати речі"),
+    "price": ("Прайс", "Прайс"),
+    "atelier": ("Заявка в ательє", "Заявка в ательє"),
+    "contact": ("Написати адміністратору", "Зв’язатися з нами"),
 }
 
 
@@ -360,6 +371,43 @@ bot = Bot(
 )
 dp = Dispatcher(storage=MemoryStorage())
 
+# Старі підписи клієнтських кнопок (з емодзі, до 2026-12-03). У клієнтів, які давно не
+# відкривали бота, ще може висіти стара клавіатура — приводимо натискання до нових назв,
+# щоб усі обробники працювали лише з новими підписами.
+LEGACY_BUTTONS = {
+    "🧵 Заявка в ательє": "Заявка в ательє",
+    "🏢 B2B / прання по кг": "B2B / прання по кг",
+    "👤 Особистий кабінет": "Особистий кабінет",
+    "🧾 Мої замовлення": "Мої замовлення",
+    "❌ Скасувати замовлення": "Скасувати замовлення",
+    "📦 Активне замовлення": "Активне замовлення",
+    "🏠 Головне меню": "Головне меню",
+    "🕐 Графік роботи": "Графік роботи",
+    "🚚 Умови доставки": "Умови доставки",
+    "🔙 Назад до меню": "Назад до меню",
+    "🔙 Повернутись до меню": "Повернутись до меню",
+    "📸 Додати фото": "Додати фото",
+    "⏭️ Пропустити": "Пропустити",
+    "🧺 Прання": "Прання",
+    "🧥 Верхній одяг": "Верхній одяг",
+    "🛏️ Домашній текстиль": "Домашній текстиль",
+    "🧵 Ательє": "Ательє",
+    "🏢 B2B / по кг": "B2B / по кг",
+    "⚠️ Після огляду": "Після огляду",
+    "📞 Написати адміну": "Написати адміністратору",
+    "✉️ Зв’язатися через бота": "Написати в чат бота",
+    "🏃 Принесу сам": "Принесу сам",
+    "✍️ Інший час": "Інший час",
+}
+
+
+@dp.message.outer_middleware()
+async def legacy_buttons_middleware(handler, event, data):
+    new_text = LEGACY_BUTTONS.get(event.text or "")
+    if new_text:
+        event = event.model_copy(update={"text": new_text})
+    return await handler(event, data)
+
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
         [
@@ -369,13 +417,13 @@ main_menu = ReplyKeyboardMarkup(
         [KeyboardButton(text="Прайс"), KeyboardButton(text="Види чистки")],
         [KeyboardButton(text="Зв’язатися з нами")],
         [
-            KeyboardButton(text="🧵 Заявка в ательє"),
-            KeyboardButton(text="🏢 B2B / прання по кг"),
+            KeyboardButton(text="Заявка в ательє"),
+            KeyboardButton(text="B2B / прання по кг"),
         ],
-        [KeyboardButton(text="👤 Особистий кабінет")],
+        [KeyboardButton(text="Особистий кабінет")],
         [
-            KeyboardButton(text="🧾 Мої замовлення"),
-            KeyboardButton(text="❌ Скасувати замовлення"),
+            KeyboardButton(text="Мої замовлення"),
+            KeyboardButton(text="Скасувати замовлення"),
         ],
     ],
     resize_keyboard=True,
@@ -384,11 +432,11 @@ main_menu = ReplyKeyboardMarkup(
 
 account_kb = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="🧾 Мої замовлення")],
+        [KeyboardButton(text="Мої замовлення")],
         [
-            KeyboardButton(text="📦 Активне замовлення"),
+            KeyboardButton(text="Активне замовлення"),
         ],
-        [KeyboardButton(text="🏠 Головне меню")],
+        [KeyboardButton(text="Головне меню")],
     ],
     resize_keyboard=True,
 )
@@ -396,10 +444,10 @@ account_kb = ReplyKeyboardMarkup(
 schedule_menu = ReplyKeyboardMarkup(
     keyboard=[
         [
-            KeyboardButton(text="🕐 Графік роботи"),
-            KeyboardButton(text="🚚 Умови доставки"),
+            KeyboardButton(text="Графік роботи"),
+            KeyboardButton(text="Умови доставки"),
         ],
-        [KeyboardButton(text="🔙 Назад до меню")],
+        [KeyboardButton(text="Назад до меню")],
     ],
     resize_keyboard=True,
 )
@@ -437,8 +485,8 @@ status_change_menu_kb = ReplyKeyboardMarkup(
 
 photo_menu = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="📸 Додати фото")],
-        [KeyboardButton(text="⏭️ Пропустити")],
+        [KeyboardButton(text="Додати фото")],
+        [KeyboardButton(text="Пропустити")],
     ],
     resize_keyboard=True,
 )
@@ -446,21 +494,21 @@ photo_menu = ReplyKeyboardMarkup(
 price_menu = ReplyKeyboardMarkup(
     keyboard=[
         [
-            KeyboardButton(text="🧺 Прання"),
-            KeyboardButton(text="🧥 Верхній одяг"),
+            KeyboardButton(text="Прання"),
+            KeyboardButton(text="Верхній одяг"),
         ],
         [
-            KeyboardButton(text="🛏️ Домашній текстиль"),
-            KeyboardButton(text="🧵 Ательє"),
+            KeyboardButton(text="Домашній текстиль"),
+            KeyboardButton(text="Ательє"),
         ],
-        [KeyboardButton(text="🏢 B2B / по кг"), KeyboardButton(text="⚠️ Після огляду")],
-        [KeyboardButton(text="🔙 Назад до меню")],
+        [KeyboardButton(text="B2B / по кг"), KeyboardButton(text="Після огляду")],
+        [KeyboardButton(text="Назад до меню")],
     ],
     resize_keyboard=True,
 )
 order_process_kb = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="🏠 Головне меню")],
+        [KeyboardButton(text="Головне меню")],
     ],
     resize_keyboard=True,
 )
@@ -471,7 +519,7 @@ from marketing import (  # noqa: E402
 )
 
 PICKUP_PROMPT = (
-    "🕓 Коли Вам зручно передати речі?\n"
+    "Коли Вам зручно передати речі?\n"
     "У ЖК забираємо з квартири у два вікна: <b>ранок 08:00–09:30</b> або <b>вечір 19:00–20:00</b> (Пн–Сб).\n"
     "Оберіть кнопкою нижче."
 )
@@ -481,7 +529,7 @@ def pickup_kb():
     slots = pickup_slots(datetime.now())
     rows = [[KeyboardButton(text=t) for t in slots[i:i + 2]] for i in range(0, len(slots), 2)]
     rows.append([KeyboardButton(text=BRING_MYSELF), KeyboardButton(text=OTHER_TIME)])
-    rows.append([KeyboardButton(text="🏠 Головне меню")])
+    rows.append([KeyboardButton(text="Головне меню")])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
@@ -490,19 +538,19 @@ MENU_BUTTONS = {
     "Графік та доставка",
     "Прайс",
     "Підписка",
-    "💳 Підписка",
+    "Підписка",
     "Види чистки",
     "Зв’язатися з нами",
-    "👤 Особистий кабінет",
-    "🧾 Мої замовлення",
-    "📦 Активне замовлення",
-    "❌ Скасувати замовлення",
-    "🧵 Заявка в ательє",
-    "🏢 B2B / прання по кг",
-    "🏠 Головне меню",
-    "🔔 Оформити підписку",
-    "🔙 Повернутись до меню",
-    "🔙 Назад до меню",
+    "Особистий кабінет",
+    "Мої замовлення",
+    "Активне замовлення",
+    "Скасувати замовлення",
+    "Заявка в ательє",
+    "B2B / прання по кг",
+    "Головне меню",
+    "Оформити підписку",
+    "Повернутись до меню",
+    "Назад до меню",
     "📦 Заявки",
     "📊 Статистика",
     "🧵 Заявки ательє",
@@ -1696,11 +1744,11 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
             # одразу переходимо до речей
             if apartment:
                 await message.answer(
-                    "🧺 <b>Оформлення замовлення</b>\n\n"
-                    "Я вже знайшов ваші дані в базі, тому можемо одразу перейти до речей.\n\n"
-                    "👚 Напишіть, будь ласка, що потрібно передати в роботу.\n"
+                    "<b>Оформлення замовлення</b>\n\n"
+                    "Я вже знайшов Ваші дані в базі, тому можемо одразу перейти до речей.\n\n"
+                    "Напишіть, будь ласка, що потрібно передати в роботу.\n"
                     "Наприклад: <b>2 сорочки, джинси та куртка</b>.\n\n"
-                    "Якщо ви передумали оформлювати замовлення, натисніть 🏠 Головне меню.",
+                    "Якщо Ви передумали оформлювати замовлення, натисніть «Головне меню».",
                     reply_markup=order_process_kb,
                 )
                 await state.set_state(OrderLaundry.items)
@@ -1709,15 +1757,15 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
             # Якщо клієнт є, але квартири в базі немає —
             # питаємо номер квартири
             await message.answer(
-                "🧺 <b>Оформлення замовлення</b>\n\n"
+                "<b>Оформлення замовлення</b>\n\n"
                 "Я поставлю кілька коротких питань, щоб ми могли швидко забрати речі та передати їх у роботу:\n\n"
                 "1. Номер квартири\n"
                 "2. Що потрібно забрати\n"
                 "3. Фото, якщо потрібно\n"
                 "4. Зручний час забору\n"
                 "5. Телефон для зв’язку\n\n"
-                "Якщо ви передумали оформлювати замовлення, натисніть 🏠 Головне меню.\n\n"
-                "🏢 Вкажіть, будь ласка, номер квартири, з якої потрібно забрати речі:",
+                "Якщо Ви передумали оформлювати замовлення, натисніть «Головне меню».\n\n"
+                "Вкажіть, будь ласка, номер квартири, з якої потрібно забрати речі:",
                 reply_markup=order_process_kb,
             )
             await state.set_state(OrderLaundry.apartment)
@@ -1726,15 +1774,15 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         # Якщо клієнта ще немає в базі —
         # починаємо з номера квартири
         await message.answer(
-            "🧺 <b>Оформлення замовлення</b>\n\n"
+            "<b>Оформлення замовлення</b>\n\n"
             "Я поставлю кілька коротких питань, щоб ми могли швидко забрати речі та передати їх у роботу:\n\n"
             "1. Номер квартири\n"
             "2. Що потрібно забрати\n"
             "3. Фото, якщо потрібно\n"
             "4. Зручний час забору\n"
             "5. Телефон для зв’язку\n\n"
-            "Якщо ви передумали оформлювати замовлення, натисніть 🏠 Головне меню.\n\n"
-            "🏢 Вкажіть, будь ласка, номер квартири, з якої потрібно забрати речі:",
+            "Якщо Ви передумали оформлювати замовлення, натисніть «Головне меню».\n\n"
+            "Вкажіть, будь ласка, номер квартири, з якої потрібно забрати речі:",
             reply_markup=order_process_kb,
         )
         await state.set_state(OrderLaundry.apartment)
@@ -1745,15 +1793,15 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         await state.clear()
 
         await message.answer(
-            "🧵 <b>Консультація ательє</b>\n\n"
+            "<b>Консультація ательє</b>\n\n"
             "Опишіть, будь ласка, що потрібно зробити з річчю. "
             "Можна також надіслати фото, щоб майстер краще оцінив задачу.\n\n"
             "Наприклад:\n"
             "• замінити блискавку на куртці\n"
             "• підшити штани\n"
             "• підігнати сукню по фігурі\n\n"
-            "Після цього адміністратор зв’яжеться з вами для уточнення деталей.\n\n"
-            "Якщо ви передумали, натисніть 🏠 Головне меню.",
+            "Після цього адміністратор зв’яжеться з Вами для уточнення деталей.\n\n"
+            "Якщо Ви передумали, натисніть «Головне меню».",
             reply_markup=order_process_kb,
         )
         await state.set_state(ConsultationState.atelier)
@@ -1764,14 +1812,14 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         await state.clear()
 
         await message.answer(
-            "🏢 <b>B2B / прання по кг</b>\n\n"
+            "<b>B2B / прання по кг</b>\n\n"
             "Напишіть, будь ласка, який текстиль потрібно прати, приблизний обсяг у кг "
             "та як часто потрібна послуга.\n\n"
             "Наприклад:\n"
             "• рушники для салону, 15 кг, 2 рази на тиждень\n"
             "• постільна білизна для апартаментів, 20 кг, щотижня\n\n"
-            "Після цього адміністратор зв’яжеться з вами та запропонує умови.\n\n"
-            "Якщо ви передумали, натисніть 🏠 Головне меню.",
+            "Після цього адміністратор зв’яжеться з Вами та запропонує умови.\n\n"
+            "Якщо Ви передумали, натисніть «Головне меню».",
             reply_markup=order_process_kb,
         )
         await state.set_state(ConsultationState.b2b)
@@ -1786,20 +1834,21 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         )
     else:
         welcome_text = (
-            "👋 <b>Ласкаво просимо до Pralnya Vdoma</b>\n\n"
-            "Персональний догляд за речами у вашому ЖK.\n"
-            "Заберемо, делікатно очистимо, попрасуємо та повернемо — без зайвих турбот.\n\n"
-            "Оберіть послугу в меню — про решту подбаємо ми."
+            "<b>Pralnya Vdoma</b>\n"
+            "Пральня та ательє у Вашому ЖК.\n\n"
+            "Заберемо речі з квартири, дбайливо виперемо, відпрасуємо або відремонтуємо "
+            "та повернемо готовими до використання.\n\n"
+            "Оберіть послугу в меню нижче."
         )
         await message.answer(welcome_text, reply_markup=main_menu)
 
 
 @dp.message(ConsultationState.atelier)
 async def handle_atelier_consultation(message: Message, state: FSMContext):
-    if message.text == "🏠 Головне меню":
+    if message.text == "Головне меню":
         await state.clear()
         await message.answer(
-            "🏠 <b>Головне меню</b>\n\n"
+            "<b>Головне меню</b>\n\n"
             "Ви повернулись до основного меню. Заявку в ательє не було створено.",
             reply_markup=main_menu,
         )
@@ -1865,9 +1914,9 @@ async def handle_atelier_consultation(message: Message, state: FSMContext):
             logging.error("Помилка відправки заявки ательє", exc_info=True)
 
     await message.answer(
-        "✅ <b>Заявку в ательє прийнято</b>\n\n"
-        f"🆔 Номер заявки: <b>{request_number}</b>\n\n"
-        "Майстер перегляне опис або фото речі, після чого адміністратор зв’яжеться з вами "
+        "✓ <b>Заявку в ательє прийнято</b>\n\n"
+        f"Номер заявки: <b>{request_number}</b>\n\n"
+        "Майстер перегляне опис або фото речі, після чого адміністратор зв’яжеться з Вами "
         "для уточнення деталей, орієнтовної вартості та подальших кроків.",
         reply_markup=main_menu,
     )
@@ -1875,39 +1924,39 @@ async def handle_atelier_consultation(message: Message, state: FSMContext):
     await state.clear()
 
 
-@dp.message(F.text == "🧵 Заявка в ательє", any_state)
+@dp.message(F.text == "Заявка в ательє", any_state)
 async def start_atelier_from_menu(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "🧵 <b>Консультація ательє</b>\n\n"
+        "<b>Консультація ательє</b>\n\n"
         "Опишіть, будь ласка, що потрібно зробити з річчю. "
         "Можна також надіслати фото, щоб майстер краще оцінив задачу.\n\n"
         "Наприклад:\n"
         "• замінити блискавку на куртці\n"
         "• підшити штани\n"
         "• підігнати сукню по фігурі\n\n"
-        "Після цього адміністратор зв’яжеться з вами для уточнення деталей.\n\n"
-        "Якщо ви передумали, натисніть 🏠 Головне меню.",
+        "Після цього адміністратор зв’яжеться з Вами для уточнення деталей.\n\n"
+        "Якщо Ви передумали, натисніть «Головне меню».",
         reply_markup=order_process_kb,
     )
 
     await state.set_state(ConsultationState.atelier)
 
 
-@dp.message(F.text == "🏢 B2B / прання по кг", any_state)
+@dp.message(F.text == "B2B / прання по кг", any_state)
 async def start_b2b_from_menu(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "🏢 <b>Заявка для бізнесу</b>\n\n"
+        "<b>Заявка для бізнесу</b>\n\n"
         "Напишіть, будь ласка, який текстиль потрібно прати, приблизний обсяг у кг "
         "та як часто потрібна послуга.\n\n"
         "Наприклад:\n"
         "• рушники для салону, 15 кг, 2 рази на тиждень\n"
         "• постільна білизна для апартаментів, 20 кг, щотижня\n\n"
-        "Після цього адміністратор зв’яжеться з вами та запропонує умови.\n\n"
-        "Якщо ви передумали, натисніть 🏠 Головне меню.",
+        "Після цього адміністратор зв’яжеться з Вами та запропонує умови.\n\n"
+        "Якщо Ви передумали, натисніть «Головне меню».",
         reply_markup=order_process_kb,
     )
 
@@ -1916,10 +1965,10 @@ async def start_b2b_from_menu(message: Message, state: FSMContext):
 
 @dp.message(ConsultationState.b2b)
 async def handle_b2b_consultation(message: Message, state: FSMContext):
-    if message.text == "🏠 Головне меню":
+    if message.text == "Головне меню":
         await state.clear()
         await message.answer(
-            "🏠 <b>Головне меню</b>\n\n"
+            "<b>Головне меню</b>\n\n"
             "Ви повернулись до основного меню. B2B-заявку не було створено.",
             reply_markup=main_menu,
         )
@@ -1986,10 +2035,10 @@ async def handle_b2b_consultation(message: Message, state: FSMContext):
             logging.error("Помилка відправки B2B-заявки", exc_info=True)
 
     await message.answer(
-        "✅ <b>B2B-заявку прийнято</b>\n\n"
-        f"🆔 Номер заявки: <b>{request_number}</b>\n\n"
-        "Адміністратор перегляне ваш запит, оцінить обсяг і регулярність послуги, "
-        "після чого зв’яжеться з вами для погодження умов.",
+        "✓ <b>B2B-заявку прийнято</b>\n\n"
+        f"Номер заявки: <b>{request_number}</b>\n\n"
+        "Адміністратор перегляне Ваш запит, оцінить обсяг і регулярність послуги, "
+        "після чого зв’яжеться з Вами для погодження умов.",
         reply_markup=main_menu,
     )
 
@@ -2019,11 +2068,11 @@ async def check_consultation_statuses(bot: Bot):
                 try:
                     await bot.send_message(
                         int(telegram_id),
-                        "🧵 <b>Оновлення по заявці ательє</b>\n\n"
-                        f"🆔 Заявка: <b>{request_number}</b>\n"
-                        f"💬 Заявка: {esc(description)}\n"
-                        f"📌 Статус: <b>{status}</b>\n"
-                        f"📝 Коментар: {admin_comment or '—'}",
+                        "<b>Оновлення по заявці ательє</b>\n\n"
+                        f"Заявка: <b>{request_number}</b>\n"
+                        f"Опис: {esc(description)}\n"
+                        f"Статус: <b>{client_status(status)}</b>\n"
+                        f"Коментар: {admin_comment or '—'}",
                     )
 
                     atelier_sheet.update_cell(index, 9, status)
@@ -2039,7 +2088,7 @@ async def check_consultation_statuses(bot: Bot):
 
                 except Exception as e:
                     print(
-                        f"❌ Не вдалося повідомити клієнта Atelier, рядок {index}: {e}"
+                        f"Не вдалося повідомити клієнта Atelier, рядок {index}: {e}"
                     )
                     logging.error("Помилка повідомлення клієнта Atelier", exc_info=True)
 
@@ -2062,11 +2111,11 @@ async def check_consultation_statuses(bot: Bot):
                 try:
                     await bot.send_message(
                         int(telegram_id),
-                        "🏢 <b>Оновлення по B2B-заявці</b>\n\n"
-                        f"🆔 Заявка: <b>{request_number}</b>\n"
-                        f"💬 Заявка: {esc(description)}\n"
-                        f"📌 Статус: <b>{status}</b>\n"
-                        f"📝 Коментар: {admin_comment or '—'}",
+                        "<b>Оновлення по B2B-заявці</b>\n\n"
+                        f"Заявка: <b>{request_number}</b>\n"
+                        f"Опис: {esc(description)}\n"
+                        f"Статус: <b>{client_status(status)}</b>\n"
+                        f"Коментар: {admin_comment or '—'}",
                     )
 
                     b2b_sheet.update_cell(index, 12, status)
@@ -2091,7 +2140,7 @@ async def check_consultation_statuses(bot: Bot):
         await asyncio.sleep(60)
 
 
-@dp.message(F.text == "❌ Скасувати замовлення", any_state)
+@dp.message(F.text == "Скасувати замовлення", any_state)
 async def global_cancel(message: Message, state: FSMContext):
     current_state = await state.get_state()
     user_data = await state.get_data()
@@ -2099,7 +2148,7 @@ async def global_cancel(message: Message, state: FSMContext):
     # Если клиент не находится в процессе оформления заказа
     if current_state is None or not user_data:
         await message.answer(
-            "ℹ️ У вас немає активного оформлення замовлення.", reply_markup=main_menu
+            "У Вас немає активного оформлення замовлення.", reply_markup=main_menu
         )
         return
 
@@ -2141,12 +2190,12 @@ async def global_cancel(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "❌ Оформлення замовлення скасовано. Ви повернулись до головного меню.",
+        "Оформлення замовлення скасовано. Ви повернулись до головного меню.",
         reply_markup=main_menu,
     )
 
 
-@dp.message(F.text == "🏠 Головне меню", any_state)
+@dp.message(F.text == "Головне меню", any_state)
 async def back_to_main_menu(message: Message, state: FSMContext):
     await state.clear()
 
@@ -2157,7 +2206,7 @@ async def back_to_main_menu(message: Message, state: FSMContext):
         )
     else:
         await message.answer(
-            "🏠 <b>Головне меню</b>\n\n"
+            "<b>Головне меню</b>\n\n"
             "Ви повернулись до основного меню. Оберіть потрібну дію нижче.",
             reply_markup=main_menu,
         )
@@ -2169,8 +2218,8 @@ async def start_order(message: Message, state: FSMContext):
 
     if current_state is not None:
         await message.answer(
-            "ℹ️ Ви вже оформлюєте замовлення.\n\n"
-            "Продовжіть поточне оформлення або натисніть ❌ Скасувати замовлення.",
+            "Ви вже оформлюєте замовлення.\n\n"
+            "Продовжіть поточне оформлення або натисніть «Скасувати замовлення».",
             reply_markup=main_menu,
         )
         return
@@ -2186,11 +2235,11 @@ async def start_order(message: Message, state: FSMContext):
         await state.update_data(apartment=apartment, phone=phone)
 
         await message.answer(
-            f"👋 <b>{esc(name)}</b>, раді бачити вас знову.\n\n"
-            f"🏢 Квартира: <b>{esc(apartment)}</b>\n\n"
-            "👚 Напишіть, будь ласка, які речі потрібно передати в роботу.\n"
+            f"<b>{esc(name)}</b>, раді бачити Вас знову.\n\n"
+            f"Квартира: <b>{esc(apartment)}</b>\n\n"
+            "Напишіть, будь ласка, які речі потрібно передати в роботу.\n"
             "Наприклад: <b>2 сорочки, джинси та куртка</b>.\n\n"
-            "Якщо передумали, натисніть 🏠 Головне меню.",
+            "Якщо передумали, натисніть «Головне меню».",
             reply_markup=order_process_kb,
         )
 
@@ -2198,10 +2247,10 @@ async def start_order(message: Message, state: FSMContext):
 
     else:
         await message.answer(
-            "🧺 <b>Оформлення замовлення</b>\n\n"
+            "<b>Оформлення замовлення</b>\n\n"
             "Почнемо з кількох коротких питань, щоб ми могли забрати речі та передати їх у роботу.\n\n"
-            "🏢 Вкажіть, будь ласка, номер квартири, з якої потрібно забрати речі.\n\n"
-            "Якщо передумали, натисніть 🏠 Головне меню.",
+            "Вкажіть, будь ласка, номер квартири, з якої потрібно забрати речі.\n\n"
+            "Якщо передумали, натисніть «Головне меню».",
             reply_markup=order_process_kb,
         )
 
@@ -2210,19 +2259,19 @@ async def start_order(message: Message, state: FSMContext):
 
 @dp.message(OrderLaundry.apartment)
 async def ask_items(message: Message, state: FSMContext):
-    if message.text == "❌ Скасувати замовлення":
+    if message.text == "Скасувати замовлення":
         await global_cancel(message, state)
         return
     if is_menu_button(message.text):
         await message.answer(
-            "ℹ️ Ви зараз оформлюєте замовлення.\n\n"
-            "Напишіть номер квартири або натисніть ❌ Скасувати замовлення.",
+            "Ви зараз оформлюєте замовлення.\n\n"
+            "Напишіть номер квартири або натисніть «Скасувати замовлення».",
             reply_markup=main_menu,
         )
         return
     await state.update_data(apartment=message.text)
     await message.answer(
-        "👚 Напишіть, будь ласка, які речі потрібно передати в роботу.\n"
+        "Напишіть, будь ласка, які речі потрібно передати в роботу.\n"
         "Наприклад: <b>2 сорочки, джинси та куртка</b>.",
         reply_markup=order_process_kb,
     )
@@ -2231,22 +2280,22 @@ async def ask_items(message: Message, state: FSMContext):
 
 @dp.message(OrderLaundry.items)
 async def ask_photo(message: Message, state: FSMContext):
-    if message.text == "❌ Скасувати замовлення":
+    if message.text == "Скасувати замовлення":
         await global_cancel(message, state)
         return
     if is_menu_button(message.text):
         await message.answer(
-            "ℹ️ Ви зараз оформлюєте замовлення.\n\n"
-            "Напишіть, будь ласка, що потрібно забрати, або натисніть ❌ Скасувати замовлення.",
+            "Ви зараз оформлюєте замовлення.\n\n"
+            "Напишіть, будь ласка, що потрібно забрати, або натисніть «Скасувати замовлення».",
             reply_markup=main_menu,
         )
         return
     await state.update_data(items=message.text)
 
     await message.answer(
-        "📸 Бажаєте додати фото речей?\n\n"
+        "Бажаєте додати фото речей?\n\n"
         "Фото допоможе нам точніше оцінити стан виробу, плями або складність роботи.\n\n"
-        "Можете надіслати фото одним повідомленням або натиснути ⏭️ Пропустити.",
+        "Можете надіслати фото одним повідомленням або натиснути «Пропустити».",
         reply_markup=photo_menu,
     )
 
@@ -2255,20 +2304,20 @@ async def ask_photo(message: Message, state: FSMContext):
 
 @dp.message(OrderLaundry.photo)
 async def process_photo(message: Message, state: FSMContext):
-    if message.text == "❌ Скасувати замовлення":
+    if message.text == "Скасувати замовлення":
         await global_cancel(message, state)
         return
 
     # Клиент нажал кнопку "Добавить фото"
-    if message.text == "📸 Додати фото":
+    if message.text == "Додати фото":
         await message.answer(
-            "📷 Надішліть, будь ласка, фото речей одним повідомленням."
+            "Надішліть, будь ласка, фото речей одним повідомленням."
         )
         return
 
     # Клиент решил пропустить фото
     # Клієнт вирішив пропустити фото
-    if message.text == "⏭️ Пропустити":
+    if message.text == "Пропустити":
         await state.update_data(photo="")
 
         await message.answer(PICKUP_PROMPT, reply_markup=pickup_kb())
@@ -2281,34 +2330,34 @@ async def process_photo(message: Message, state: FSMContext):
         photo_id = message.photo[-1].file_id
         await state.update_data(photo=photo_id)
 
-        await message.answer("✅ Фото додано до замовлення.\n\n" + PICKUP_PROMPT, reply_markup=pickup_kb())
+        await message.answer("Фото додано до замовлення.\n\n" + PICKUP_PROMPT, reply_markup=pickup_kb())
 
         await state.set_state(OrderLaundry.time)
         return
 
     await message.answer(
-        "📸 Надішліть фото речей одним повідомленням або натисніть ⏭️ Пропустити.",
+        "Надішліть фото речей одним повідомленням або натисніть «Пропустити».",
         reply_markup=photo_menu,
     )
 
 
 @dp.message(OrderLaundry.time)
 async def ask_phone(message: Message, state: FSMContext):
-    if message.text == "❌ Скасувати замовлення":
+    if message.text == "Скасувати замовлення":
         await global_cancel(message, state)
         return
 
     if is_menu_button(message.text):
         await message.answer(
-            "ℹ️ Ви зараз оформлюєте замовлення.\n\n"
-            "Напишіть зручний день/час або натисніть ❌ Скасувати замовлення.",
+            "Ви зараз оформлюєте замовлення.\n\n"
+            "Напишіть зручний день/час або натисніть «Скасувати замовлення».",
             reply_markup=main_menu,
         )
         return
 
     if message.text == OTHER_TIME:
         await message.answer(
-            "✍️ Напишіть, будь ласка, зручний день і час.\n"
+            "Напишіть, будь ласка, зручний день і час.\n"
             "Наприклад: <b>завтра після 19:00</b>. Адміністратор підтвердить.",
             reply_markup=order_process_kb,
         )
@@ -2326,14 +2375,14 @@ async def ask_phone(message: Message, state: FSMContext):
     else:
         contact_keyboard = ReplyKeyboardMarkup(
             keyboard=[
-                [KeyboardButton(text="📞 Надати номер телефону", request_contact=True)]
+                [KeyboardButton(text="Надати номер телефону", request_contact=True)]
             ],
             resize_keyboard=True,
             one_time_keyboard=True,
         )
 
         await message.answer(
-            "📞 Вкажіть, будь ласка, номер телефону для зв’язку.\n\n"
+            "Вкажіть, будь ласка, номер телефону для зв’язку.\n\n"
             "Можете натиснути кнопку нижче, щоб надіслати номер автоматично, "
             "або написати його вручну у форматі <b>+380XXXXXXXXX</b>.\n\n"
             "Менеджер зможе уточнити деталі замовлення або погодити вартість перед початком роботи.",
@@ -2526,7 +2575,7 @@ async def confirm_order(message: Message, state: FSMContext):
 
     if not phone or len(phone) < 10:
         await message.answer(
-            "❗ Будь ласка, натисніть кнопку <b>📞 Надати номер телефону</b> "
+            "Будь ласка, натисніть кнопку «Надати номер телефону» "
             "або напишіть номер вручну у форматі +380XXXXXXXXX."
         )
         return
@@ -2551,15 +2600,15 @@ async def confirm_order(message: Message, state: FSMContext):
         order_amount, message.from_user.id, phone
     )
     discount_line = (
-        f"\n💎 Знижка Pralnya Club −{club_discount}% (без знижки {amount_before_discount} грн)"
+        f"\nЗнижка Pralnya Club −{club_discount}% (без знижки {amount_before_discount} грн)"
         if club_discount
         else ""
     )
 
     if is_duplicate_order(phone, items):
         await message.answer(
-            "⚠️ Схоже, таке замовлення вже було створено нещодавно.\n"
-            "Ми вже отримали вашу заявку 🧺",
+            "Схоже, таке замовлення вже було створено нещодавно.\n"
+            "Ми вже отримали Вашу заявку.",
             reply_markup=main_menu,
         )
         await state.clear()
@@ -2600,7 +2649,7 @@ async def confirm_order(message: Message, state: FSMContext):
     recognized_text = ""
 
     if recognized_items:
-        recognized_text = "\n\n🔎 <b>Розпізнано:</b>\n"
+        recognized_text = "\n\n<b>Розпізнано:</b>\n"
         for item in recognized_items:
             if item["name"] in PER_KG_ITEMS:
                 recognized_text += (
@@ -2612,14 +2661,14 @@ async def confirm_order(message: Message, state: FSMContext):
                 )
     else:
         recognized_text = (
-            "\n\n⚠️ Не вдалося автоматично розпізнати позиції з прайсу.\n"
+            "\n\nНе вдалося автоматично розпізнати позиції з прайсу.\n"
             "Адміністратор уточнить суму після огляду."
         )
 
     if order_amount > 0:
-        amount_text = f"💰 Орієнтовна сума: <b>{order_amount} грн</b>{discount_line}"
+        amount_text = f"Орієнтовна сума: <b>{order_amount} грн</b>{discount_line}"
     else:
-        amount_text = "💰 Орієнтовна сума буде уточнена адміністратором після огляду."
+        amount_text = "Орієнтовна сума буде уточнена адміністратором після огляду."
 
     # 📩 Отправка админу
     for admin_id in ADMIN_IDS:
@@ -2651,11 +2700,11 @@ async def confirm_order(message: Message, state: FSMContext):
             logging.error("Помилка надсилання адміну", exc_info=True)
 
     await message.answer(
-        "✅ <b>Замовлення прийнято</b>\n\n"
-        f"🆔 Номер замовлення: <b>{order_number}</b>\n"
-        f"🏢 Квартира: <b>{esc(apartment)}</b>\n"
-        f"👚 Речі: <b>{esc(items)}</b>\n"
-        f"🕓 Час забору: <b>{esc(time_text)}</b>\n"
+        "✓ <b>Замовлення прийнято</b>\n\n"
+        f"Номер замовлення: <b>{order_number}</b>\n"
+        f"Квартира: <b>{esc(apartment)}</b>\n"
+        f"Речі: <b>{esc(items)}</b>\n"
+        f"Час забору: <b>{esc(time_text)}</b>\n"
         f"{amount_text}"
         f"{recognized_text}\n\n"
         "Адміністратор перегляне замовлення, за потреби уточнить деталі "
@@ -2690,15 +2739,15 @@ async def confirm_order_auto_phone(message: Message, state: FSMContext):
         order_amount, message.from_user.id, phone
     )
     discount_line = (
-        f"\n💎 Знижка Pralnya Club −{club_discount}% (без знижки {amount_before_discount} грн)"
+        f"\nЗнижка Pralnya Club −{club_discount}% (без знижки {amount_before_discount} грн)"
         if club_discount
         else ""
     )
 
     if is_duplicate_order(phone, items):
         await message.answer(
-            "⚠️ Схоже, таке замовлення вже було створено нещодавно.\n"
-            "Ми вже отримали вашу заявку 🧺",
+            "Схоже, таке замовлення вже було створено нещодавно.\n"
+            "Ми вже отримали Вашу заявку.",
             reply_markup=main_menu,
         )
         await state.clear()
@@ -2732,7 +2781,7 @@ async def confirm_order_auto_phone(message: Message, state: FSMContext):
     recognized_text = ""
 
     if recognized_items:
-        recognized_text = "\n\n🔎 <b>Розпізнано:</b>\n"
+        recognized_text = "\n\n<b>Розпізнано:</b>\n"
         for item in recognized_items:
             if item["name"] in PER_KG_ITEMS:
                 recognized_text += (
@@ -2744,21 +2793,21 @@ async def confirm_order_auto_phone(message: Message, state: FSMContext):
                 )
     else:
         recognized_text = (
-            "\n\n⚠️ Не вдалося автоматично розпізнати позиції з прайсу.\n"
+            "\n\nНе вдалося автоматично розпізнати позиції з прайсу.\n"
             "Адміністратор уточнить суму після огляду."
         )
 
     if order_amount > 0:
-        amount_text = f"💰 Орієнтовна сума: <b>{order_amount} грн</b>{discount_line}"
+        amount_text = f"Орієнтовна сума: <b>{order_amount} грн</b>{discount_line}"
     else:
-        amount_text = "💰 Орієнтовна сума буде уточнена адміністратором після огляду."
+        amount_text = "Орієнтовна сума буде уточнена адміністратором після огляду."
 
     await message.answer(
-        "✅ <b>Замовлення прийнято</b>\n\n"
-        f"🆔 Номер замовлення: <b>{order_number}</b>\n"
-        f"🏢 Квартира: <b>{esc(apartment)}</b>\n"
-        f"👚 Речі: <b>{esc(items)}</b>\n"
-        f"🕓 Час забору: <b>{esc(time_text)}</b>\n"
+        "✓ <b>Замовлення прийнято</b>\n\n"
+        f"Номер замовлення: <b>{order_number}</b>\n"
+        f"Квартира: <b>{esc(apartment)}</b>\n"
+        f"Речі: <b>{esc(items)}</b>\n"
+        f"Час забору: <b>{esc(time_text)}</b>\n"
         f"{amount_text}"
         f"{recognized_text}\n\n"
         "Адміністратор перегляне замовлення, за потреби уточнить деталі "
@@ -2805,13 +2854,13 @@ async def open_price_menu(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "📋 <b>Оберіть розділ прайсу:</b>\n\n"
-        "🧺 Прання — повсякденні речі, прасування, додаткові послуги\n"
-        "🧥 Верхній одяг — пуховики, куртки, пальта, взуття, аксесуари\n"
-        "🛏️ Домашній текстиль — постіль, рушники, пледи, штори\n"
-        "🧵 Ательє — ремонт та підгонка одягу\n"
-        "🏢 B2B / по кг — для партій текстилю\n"
-        "⚠️ Після огляду — складні речі",
+        "<b>Оберіть розділ прайсу:</b>\n\n"
+        "Прання — повсякденні речі, прасування, додаткові послуги\n"
+        "Верхній одяг — пуховики, куртки, пальта, взуття, аксесуари\n"
+        "Домашній текстиль — постіль, рушники, пледи, штори\n"
+        "Ательє — ремонт та підгонка одягу\n"
+        "B2B / по кг — для партій текстилю\n"
+        "Після огляду — складні речі",
         reply_markup=price_menu,
     )
 
@@ -2823,12 +2872,12 @@ def _price_block(key):
 ORDER_HINT = "Щоб оформити замовлення, натисніть <b>«Здати речі»</b>."
 
 
-@dp.message(F.text == "🧺 Прання", any_state)
+@dp.message(F.text == "Прання", any_state)
 async def price_washing(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "🧺 <b>Прання</b>\n\n"
+        "<b>Прання</b>\n\n"
         "Для речей щоденного використання, які можна прати у воді.\n\n"
         f"{section_lines('clothing')}\n\n"
         f"{_price_block('ironing')}\n\n"
@@ -2839,30 +2888,30 @@ async def price_washing(message: Message, state: FSMContext):
     )
 
 
-@dp.message(F.text == "🧥 Верхній одяг", any_state)
+@dp.message(F.text == "Верхній одяг", any_state)
 async def price_outerwear(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "🧥 <b>Верхній одяг</b>\n\n"
+        "<b>Верхній одяг</b>\n\n"
         "Догляд за куртками, пуховиками, пальтами та сезонним одягом.\n\n"
         f"{section_lines('outerwear')}\n\n"
         f"{_price_block('aquaclean')}\n\n"
         f"{_price_block('shoes')}\n\n"
         f"{_price_block('accessories')}\n\n"
-        "⚠️ Шкіра, замша, хутро та речі зі складним декором приймаються тільки після огляду.\n\n"
+        "Шкіра, замша, хутро та речі зі складним декором приймаються тільки після огляду.\n\n"
         f"{price_note()}"
         f"{ORDER_HINT}",
         reply_markup=price_menu,
     )
 
 
-@dp.message(F.text == "🛏️ Домашній текстиль", any_state)
+@dp.message(F.text == "Домашній текстиль", any_state)
 async def price_home_textile(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "🛏️ <b>Домашній текстиль</b>\n\n"
+        "<b>Домашній текстиль</b>\n\n"
         "Прання та догляд за текстилем для дому: постіль, рушники, пледи, ковдри, штори.\n\n"
         f"{section_lines('textile')}\n\n"
         f"{price_note()}"
@@ -2871,12 +2920,12 @@ async def price_home_textile(message: Message, state: FSMContext):
     )
 
 
-@dp.message(F.text == "🧵 Ательє", any_state)
+@dp.message(F.text == "Ательє", any_state)
 async def price_atelier(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "🧵 <b>Ательє</b>\n\n"
+        "<b>Ательє</b>\n\n"
         "Ремонт, підгонка та відновлення одягу. Ціни без вартості фурнітури.\n\n"
         f"{section_lines('atelier')}\n"
         "Підгонка по фігурі, заміна підкладки, реставрація — після огляду\n\n"
@@ -2886,16 +2935,16 @@ async def price_atelier(message: Message, state: FSMContext):
     )
 
 
-@dp.message(F.text == "🏢 B2B / по кг", any_state)
+@dp.message(F.text == "B2B / по кг", any_state)
 async def price_b2b(message: Message, state: FSMContext):
     await state.clear()
     lines, minimum = b2b_text()
 
     await message.answer(
-        "🏢 <b>B2B / прання по кг</b>\n\n"
+        "<b>B2B / прання по кг</b>\n\n"
         "Для бізнесу, ОСББ, салонів, студій, апартаментів та регулярних партій текстилю.\n\n"
         f"{lines}\n\n"
-        "📌 B2B-тариф діє для партій одного типу тканини, кольору або призначення.\n\n"
+        "B2B-тариф діє для партій одного типу тканини, кольору або призначення.\n\n"
         "Змішані речі рахуються за роздрібним прайсом (поштучно).\n"
         f"{minimum}"
         "Для прорахунку напишіть нам кількість, тип текстилю та регулярність замовлень.",
@@ -2903,18 +2952,18 @@ async def price_b2b(message: Message, state: FSMContext):
     )
 
 
-@dp.message(F.text == "⚠️ Після огляду", any_state)
+@dp.message(F.text == "Після огляду", any_state)
 async def price_after_inspection(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "⚠️ <b>Речі, які приймаємо тільки після огляду</b>\n\n"
+        "<b>Речі, які приймаємо тільки після огляду</b>\n\n"
         "Деякі вироби потребують попередньої оцінки, щоб ми могли безпечно підібрати спосіб чистки.\n\n"
         "Приймаємо після огляду:\n"
         f"{inspection_list()}\n"
         "• штори / тюль\n\n"
-        "🚫 <b>Можемо відмовити у чистці</b>, якщо є високий ризик пошкодження виробу.\n\n"
-        "📌 Остаточна вартість та можливість чистки визначаються після огляду технологом.\n"
+        "<b>Можемо відмовити у чистці</b>, якщо є високий ризик пошкодження виробу.\n\n"
+        "Остаточна вартість та можливість чистки визначаються після огляду технологом.\n"
         "Перед початком роботи ми погоджуємо вартість із клієнтом.\n\n"
         "Щоб передати річ на огляд, натисніть <b>«Здати речі»</b>.",
         reply_markup=price_menu,
@@ -2925,57 +2974,57 @@ async def price_after_inspection(message: Message, state: FSMContext):
 @dp.message(F.text == "Графік та доставка", any_state)
 async def open_schedule_menu(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer("🕐 Оберіть розділ:", reply_markup=schedule_menu)
+    await message.answer("Оберіть розділ:", reply_markup=schedule_menu)
 
 
-@dp.message(F.text == "🕐 Графік роботи", any_state)
+@dp.message(F.text == "Графік роботи", any_state)
 async def send_schedule(message: Message, state: FSMContext):
     await message.answer(
-        "🕐 <b>Графік роботи:</b>\n"
+        "<b>Графік роботи:</b>\n"
         "Пн – Сб: 08:00 – 21:00\n"
         "Приймання речей: Пн – Пт до 19:00, Сб до 17:00\n"
         "Нд — вихідний\n\n"
-        "📌 Речі, передані пізніше, ми беремо в роботу наступного робочого дня."
+        "Речі, передані пізніше, ми беремо в роботу наступного робочого дня."
     )
 
 
-@dp.message(F.text == "🚚 Умови доставки", any_state)
+@dp.message(F.text == "Умови доставки", any_state)
 async def send_delivery_info(message: Message, state: FSMContext):
     await message.answer(
-        "🚚 <b>Умови доставки:</b>\n"
-        "Забираємо речі з вашої квартири і повертаємо до дверей.\n\n"
+        "<b>Умови доставки:</b>\n"
+        "Забираємо речі з Вашої квартири і повертаємо до дверей.\n\n"
         f"{delivery_text()}"
     )
 
 
-@dp.message(F.text == "🔙 Назад до меню", any_state)
+@dp.message(F.text == "Назад до меню", any_state)
 async def back_to_main_from_schedule(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer("↩️ Ви повернулись до головного меню.", reply_markup=main_menu)
+    await message.answer("Ви повернулись до головного меню.", reply_markup=main_menu)
 
 
 # Підписку прибрано 2026-11-25: діє лише програма лояльності Pralnya Club.
 # Обробник лишається для старих кнопок, які ще можуть бути на клавіатурі клієнта.
-@dp.message(F.text.in_({"Підписка", "💳 Підписка", "🔔 Оформити підписку"}), any_state)
+@dp.message(F.text.in_({"Підписка", "💳 Підписка", "Оформити підписку", "🔔 Оформити підписку"}), any_state)
 async def handle_subscription(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
-        "💎 <b>Pralnya Club</b>\n\n"
+        "<b>Pralnya Club</b>\n\n"
         "Для постійних клієнтів діє програма лояльності:\n"
         f"• від {CLUB_LEVELS[0][0]} грн замовлень — знижка {CLUB_LEVELS[0][1]}%;\n"
         f"• від {CLUB_LEVELS[-1][0]} грн замовлень — знижка {CLUB_LEVELS[-1][1]}%.\n\n"
         "Знижка застосовується автоматично до нових замовлень. "
-        "Ваш рівень — у розділі «👤 Особистий кабінет».",
+        "Ваш рівень — у розділі «Особистий кабінет».",
         reply_markup=main_menu,
     )
 
 
-@dp.message(F.text == "🔙 Повернутись до меню", any_state)
+@dp.message(F.text == "Повернутись до меню", any_state)
 async def return_to_main_menu(message: Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "🏠 <b>Головне меню</b>\n\n"
+        "<b>Головне меню</b>\n\n"
         "Ви повернулись до основного меню. Оберіть потрібну дію нижче.",
         reply_markup=main_menu,
     )
@@ -2985,9 +3034,9 @@ async def return_to_main_menu(message: Message, state: FSMContext):
 async def send_cleaning_types(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
-        "🔹 <b>Машинне прання</b> — стандартне очищення з використанням пральних машин.\n"
-        "🔹 <b>Ручна чистка</b> — делікатна обробка вручну з використанням плямовивідного столу.\n"
-        "🔹 <b>Озонування</b> — усунення запахів та бактерій за допомогою озону.",
+        "• <b>Машинне прання</b> — стандартне очищення з використанням пральних машин.\n"
+        "• <b>Ручна чистка</b> — делікатна обробка вручну з використанням плямовивідного столу.\n"
+        "• <b>Озонування</b> — усунення запахів та бактерій за допомогою озону.",
         reply_markup=main_menu,
     )
 
@@ -2999,24 +3048,24 @@ async def contact_info(message: Message, state: FSMContext):
     kb = ReplyKeyboardMarkup(
         keyboard=[
             [
-                KeyboardButton(text="📞 Написати адміну"),
-                KeyboardButton(text="✉️ Зв’язатися через бота"),
+                KeyboardButton(text="Написати адміністратору"),
+                KeyboardButton(text="Написати в чат бота"),
             ],
-            [KeyboardButton(text="🔙 Назад до меню")],
+            [KeyboardButton(text="Назад до меню")],
         ],
         resize_keyboard=True,
     )
 
     await message.answer(
-        "📬 Оберіть зручний спосіб зв’язку з адміністратором:", reply_markup=kb
+        "Оберіть зручний спосіб зв’язку з адміністратором:", reply_markup=kb
     )
 
 
-@dp.message(F.text == "✉️ Зв’язатися через бота")
+@dp.message(F.text == "Написати в чат бота")
 async def start_contact_via_bot(message: Message, state: FSMContext):
     await state.set_state(ChatWithAdmin.waiting_for_message)
     await message.answer(
-        "✍️ Напишіть ваше повідомлення адміністратору. Він відповість вам через цей бот."
+        "Напишіть Ваше повідомлення адміністратору. Він відповість Вам через цей бот."
     )
 
 
@@ -3037,7 +3086,7 @@ async def forward_user_message(message: Message, state: FSMContext):
             print(f"❌ Помилка надсилання адміну: {e}")
             logging.error("Помилка надсилання адміну", exc_info=True)
 
-    await message.answer("✅ Повідомлення надіслано. Очікуйте відповідь.")
+    await message.answer("Повідомлення надіслано. Очікуйте відповідь.")
     await state.clear()
 
 
@@ -3352,22 +3401,22 @@ async def plan_command(message: Message, state: FSMContext):
         await message.answer(f"❗ Не вдалося зібрати зведення: {esc(e)}")
 
 
-@dp.message(F.text == "📞 Написати адміну")
+@dp.message(F.text == "Написати адміністратору")
 async def send_admin_link(message: Message):
     await message.answer(
-        "🔗 Напишіть адміністратору напряму: [Перейти в Telegram](https://t.me/Mykich)",
+        "Напишіть адміністратору напряму: [Перейти в Telegram](https://t.me/Mykich)",
         parse_mode="Markdown",
         disable_web_page_preview=True,
     )
 
 
-@dp.message(F.text == "🔙 Назад до меню")
+@dp.message(F.text == "Назад до меню")
 async def back_to_main_menu(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer("↩️ Ви повернулись до головного меню.", reply_markup=main_menu)
+    await message.answer("Ви повернулись до головного меню.", reply_markup=main_menu)
 
 
-@dp.message(F.text == "📦 Активне замовлення", any_state)
+@dp.message(F.text == "Активне замовлення", any_state)
 async def active_order_from_account(message: Message, state: FSMContext):
     await state.clear()
 
@@ -3376,7 +3425,7 @@ async def active_order_from_account(message: Message, state: FSMContext):
 
     if not client:
         await message.answer(
-            "🔑 Спочатку скористайтесь функцією 'Здати речі', щоб зареєструватись.",
+            "Спочатку скористайтесь функцією 'Здати речі', щоб зареєструватись.",
             reply_markup=main_menu,
         )
         return
@@ -3407,14 +3456,14 @@ async def active_order_from_account(message: Message, state: FSMContext):
 
         if not active_orders:
             await message.answer(
-                "📭 У вас немає активних замовлень.",
+                "У Вас немає активних замовлень.",
                 reply_markup=account_kb,
             )
             return
 
         active_orders = list(reversed(active_orders))
 
-        response = "📦 <b>Ваші активні замовлення</b>\n\n"
+        response = "<b>Ваші активні замовлення</b>\n\n"
 
         for active in active_orders[:5]:
             order_number = active[12] if len(active) > 12 else "—"
@@ -3431,15 +3480,14 @@ async def active_order_from_account(message: Message, state: FSMContext):
             )
 
             response += (
-                f"📍 <b>Активне замовлення</b>\n\n"
-                f"🆔 <b>{order_number}</b>\n"
-                f"📅 {date}\n"
-                f"🏢 Квартира: <b>{esc(apartment)}</b>\n\n"
-                f"👚 Речі:\n{esc(items)}\n\n"
-                f"🔎 Розпізнано:\n{recognized}\n\n"
-                f"🕓 Час: <b>{esc(time_text)}</b>\n"
-                f"📦 Статус: <b>{status}</b>\n"
-                f"💰 Сума: <b>{amount} грн</b>\n\n"
+                f"<b>Активне замовлення</b>\n\n"
+                f"Номер: <b>{order_number}</b> · {date}\n"
+                f"Квартира: <b>{esc(apartment)}</b>\n\n"
+                f"Речі:\n{esc(items)}\n\n"
+                f"Розпізнано:\n{recognized}\n\n"
+                f"Час: <b>{esc(time_text)}</b>\n"
+                f"Статус: <b>{client_status(status)}</b>\n"
+                f"Сума: <b>{amount} грн</b>\n\n"
                 "──────────────\n\n"
             )
 
@@ -3449,12 +3497,12 @@ async def active_order_from_account(message: Message, state: FSMContext):
         print(f"❌ Помилка активного замовлення: {e}")
         logging.error("Помилка активного замовлення", exc_info=True)
         await message.answer(
-            "❗ Помилка при завантаженні активного замовлення.",
+            "Помилка при завантаженні активного замовлення.",
             reply_markup=account_kb,
         )
 
 
-@dp.message(F.text == "🧾 Мої замовлення", any_state)
+@dp.message(F.text == "Мої замовлення", any_state)
 async def user_orders(message: Message, state: FSMContext):
     await state.clear()
 
@@ -3463,7 +3511,7 @@ async def user_orders(message: Message, state: FSMContext):
 
     if not client:
         await message.answer(
-            "🔑 Спочатку скористайтесь функцією 'Здати речі', щоб зареєструватись."
+            "Спочатку скористайтесь функцією 'Здати речі', щоб зареєструватись."
         )
         return
 
@@ -3481,7 +3529,7 @@ async def user_orders(message: Message, state: FSMContext):
                 user_orders.append(row)
 
         if not user_orders:
-            await message.answer("📭 У вас ще немає замовлень.")
+            await message.answer("У Вас ще немає замовлень.")
             return
 
         last_orders = list(reversed(user_orders))
@@ -3509,19 +3557,18 @@ async def user_orders(message: Message, state: FSMContext):
             )
 
             response += (
-                f"📍 <b>Активне замовлення</b>\n\n"
-                f"🆔 <b>{active[12]}</b>\n"
-                f"📅 {active[0]}\n"
-                f"🏢 Квартира: <b>{active[3]}</b>\n\n"
-                f"👚 Речі:\n{active[4]}\n\n"
-                f"🔎 Розпізнано:\n{recognized_active}\n\n"
-                f"🕓 Час: <b>{active[5]}</b>\n"
-                f"📦 Статус: <b>{active[8]}</b>\n"
-                f"💰 Сума: <b>{active[10]} грн</b>\n\n"
+                f"<b>Активне замовлення</b>\n\n"
+                f"Номер: <b>{active[12]}</b> · {active[0]}\n"
+                f"Квартира: <b>{active[3]}</b>\n\n"
+                f"Речі:\n{active[4]}\n\n"
+                f"Розпізнано:\n{recognized_active}\n\n"
+                f"Час: <b>{active[5]}</b>\n"
+                f"Статус: <b>{client_status(active[8])}</b>\n"
+                f"Сума: <b>{active[10]} грн</b>\n\n"
             )
 
         # 🧾 Історія
-        response += f"🧾 <b>Історія замовлень для {esc(name)}:</b>\n\n"
+        response += f"<b>Історія замовлень для {esc(name)}:</b>\n\n"
 
         for i, order in enumerate(last_orders[:5], start=1):
             recognized = (
@@ -3531,18 +3578,17 @@ async def user_orders(message: Message, state: FSMContext):
             )
 
             response += (
-                f"{i}️⃣ <b>{order[12]}</b>\n"
-                f"📅 {order[0]}\n"
-                f"👚 {order[4]}\n"
-                f"🔎 {recognized}\n"
-                f"📦 {order[8]}\n\n"
+                f"{i}. <b>{order[12]}</b> · {order[0]}\n"
+                f"Речі: {order[4]}\n"
+                f"Розпізнано: {recognized}\n"
+                f"Статус: {client_status(order[8])}\n\n"
             )
 
         await message.answer(response, parse_mode="HTML")
 
     except Exception as e:
         print(f"❌ Помилка при отриманні історії: {e}")
-        await message.answer("❗ Помилка при завантаженні замовлень.")
+        await message.answer("Помилка при завантаженні замовлень.")
         logging.error("Помилка при отриманні історії", exc_info=True)
 
 
@@ -3630,22 +3676,22 @@ async def notify_completed_orders():
 
             if not telegram_id:
                 print(
-                    f"⚠️ Не знайдено Telegram ID для рядка {i} "
+                    f"Не знайдено Telegram ID для рядка {i} "
                     f"({phone or 'без телефону'})"
                 )
                 continue
 
             message_text = STATUS_MESSAGES.get(
-                status, f"📦 Статус вашого замовлення оновлено: {status}"
+                status, f"Статус Вашого замовлення оновлено: {client_status(status)}"
             )
 
             try:
                 await bot.send_message(
                     chat_id=int(telegram_id),
                     text=(
-                        f"📦 <b>Оновлення замовлення</b>\n\n"
-                        f"🆔 Номер: <b>{order_number}</b>\n"
-                        f"📅 Дата: {date}\n\n"
+                        f"<b>Оновлення замовлення</b>\n\n"
+                        f"Номер: <b>{order_number}</b>\n"
+                        f"Дата: {date}\n\n"
                         f"{message_text}"
                     ),
                 )
@@ -3671,8 +3717,8 @@ async def notify_completed_orders():
                         await bot.send_message(
                             chat_id=int(telegram_id),
                             text=(
-                                "💙 Дякуємо, що обрали Pralnya Vdoma!\n\n"
-                                "Як вам якість обслуговування? Оберіть оцінку нижче:"
+                                "Дякуємо, що обрали Pralnya Vdoma!\n\n"
+                                "Як Вам якість обслуговування? Оберіть оцінку нижче:"
                             ),
                             reply_markup=rating_keyboard,
                         )
@@ -3717,7 +3763,7 @@ async def handle_order_rating(callback: CallbackQuery):
         if found_row:
             sheet.update_cell(found_row, rating_index + 1, rating)
             await callback.message.edit_text(
-                f"{'⭐' * rating}\n\nДякуємо за вашу оцінку! 💙"
+                f"{'⭐' * rating}\n\nДякуємо за Вашу оцінку."
             )
         else:
             await callback.message.edit_text(
@@ -3732,7 +3778,7 @@ async def handle_order_rating(callback: CallbackQuery):
         await callback.answer("Сталася помилка, спробуйте пізніше.", show_alert=True)
 
 
-@dp.message(F.text == "👤 Особистий кабінет", any_state)
+@dp.message(F.text == "Особистий кабінет", any_state)
 async def personal_account(message: Message, state: FSMContext):
     await state.clear()
 
@@ -3741,9 +3787,9 @@ async def personal_account(message: Message, state: FSMContext):
 
     if not client:
         await message.answer(
-            "👤 <b>Особистий кабінет</b>\n\n"
-            "Поки що я не знайшов ваш профіль у базі.\n\n"
-            "Щоб створити профіль, скористайтесь кнопкою <b>🧺 Здати речі</b> "
+            "<b>Особистий кабінет</b>\n\n"
+            "Поки що я не знайшов Ваш профіль у базі.\n\n"
+            "Щоб створити профіль, скористайтесь кнопкою «Здати речі» "
             "або оформіть перше замовлення.",
             reply_markup=main_menu,
         )
@@ -3783,15 +3829,15 @@ async def personal_account(message: Message, state: FSMContext):
     )
 
     text = (
-        "👤 <b>Особистий кабінет</b>\n\n"
-        f"👋 Ім’я: <b>{esc(name)}</b>\n"
-        f"🏢 Квартира: <b>{esc(apartment)}</b>\n"
-        f"📞 Телефон: <b>{phone or '—'}</b>\n"
-        f"💎 Знижка Pralnya Club: <b>{club_text}</b>\n\n"
-        f"📦 Активних замовлень: <b>{len(active_orders)}</b>\n"
-        f"🧾 Усього замовлень: <b>{len(user_orders)}</b>\n"
-        f"💰 Загальна сума: <b>{int(total_sum)} грн</b>\n\n"
-        "Нижче ви можете переглянути свої замовлення або повернутись у головне меню."
+        "<b>Особистий кабінет</b>\n\n"
+        f"Ім’я: <b>{esc(name)}</b>\n"
+        f"Квартира: <b>{esc(apartment)}</b>\n"
+        f"Телефон: <b>{phone or '—'}</b>\n"
+        f"Знижка Pralnya Club: <b>{club_text}</b>\n\n"
+        f"Активних замовлень: <b>{len(active_orders)}</b>\n"
+        f"Усього замовлень: <b>{len(user_orders)}</b>\n"
+        f"Загальна сума: <b>{int(total_sum)} грн</b>\n\n"
+        "Нижче Ви можете переглянути свої замовлення або повернутись у головне меню."
     )
 
     await message.answer(text, reply_markup=account_kb)
@@ -3874,9 +3920,9 @@ async def send_winback_messages():
             try:
                 await bot.send_message(
                     tg_id,
-                    "💙 <b>Давно вас не було!</b>\n\n"
-                    "Скучили за вами. Оформіть нове замовлення прямо в застосунку — "
-                    "і загляньте в «Кабінет», там завжди видно вашу актуальну знижку Pralnya Club 🧺",
+                    "<b>Давно Вас не було!</b>\n\n"
+                    "Скучили за Вами. Оформіть нове замовлення прямо в застосунку — "
+                    "і загляньте в «Кабінет», там завжди видно Вашу актуальну знижку Pralnya Club.",
                 )
                 sheet_clients.update_cell(i, winback_col_index, now.strftime("%Y-%m-%d"))
                 await asyncio.sleep(0.2)
@@ -3972,7 +4018,7 @@ async def periodic_pickup_reminders():
                     try:
                         await bot.send_message(
                             int(chat_id),
-                            f"⏰ Нагадуємо: сьогодні {window_hours(get('Час'))} заберемо Ваші речі "
+                            f"Нагадуємо: сьогодні {window_hours(get('Час'))} заберемо Ваші речі "
                             f"(замовлення {esc(get('Номер замовлення'))}).\n"
                             "Будь ласка, будьте вдома в цей час: заберемо речі й залишимо Вам чистий фірмовий пакет. "
                             "Якщо плани змінилися — напишіть нам "
