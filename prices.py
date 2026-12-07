@@ -24,6 +24,7 @@ PRICE_DATA: dict = {}
 PRICE_LIST: dict = {}  # назва позиції -> ціна
 ITEM_ALIASES: dict = {}  # назва позиції -> слова, за якими її впізнаємо в тексті замовлення
 PER_KG_ITEMS: set = set()  # позиції з ціною за кг (сума після зважування)
+ATELIER_ITEMS: set = set()  # послуги ательє: не входять у суму прання, знижку й накопичення Club
 PRICE_SOURCE = "—"
 
 
@@ -44,6 +45,7 @@ def _apply(data: dict, source: str):
     PRICE_LIST.clear()
     ITEM_ALIASES.clear()
     PER_KG_ITEMS.clear()
+    ATELIER_ITEMS.clear()
     for item in data["items"]:
         # Розпізнавання тексту — лише для позицій з aliases (у «Прасуванні» ті самі назви,
         # що й у «Пранні», тому без aliases вони не потрапляють у PRICE_LIST і не перезаписують ціну)
@@ -54,6 +56,8 @@ def _apply(data: dict, source: str):
         ITEM_ALIASES[name] = list(item["aliases"])
         if item.get("unit") == "кг":
             PER_KG_ITEMS.add(name)
+        if item.get("section") == "atelier":
+            ATELIER_ITEMS.add(name)
     PRICE_SOURCE = f"{source}, версія {data.get('version', '?')}"
 
 
