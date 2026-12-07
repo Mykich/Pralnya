@@ -16,6 +16,7 @@ import aiohttp
 import logging
 import traceback
 import html
+from urllib.parse import quote
 import re
 import threading
 import uvicorn
@@ -891,7 +892,8 @@ async def show_order_photo(message: Message, state: FSMContext):
             f"👤 Клієнт: {esc(name)}\n"
             f"🏢 Квартира: {esc(apartment)}\n"
             f"👚 Речі: {esc(items)}\n"
-            f"📦 Статус: {status}"
+            f"📦 Статус: {status}\n"
+            f'🔗 <a href="{photo_view_link(order_number)}">Усі фото в браузері</a>'
         )
 
         extra_photos = []
@@ -3525,6 +3527,9 @@ def append_order_photos(order_number, column, file_ids):
     col = get_or_create_column(sheet, headers, column)
     existing = (row[col] if len(row) > col else "").split()
     sheet.update_cell(row_number, col + 1, " ".join(existing + list(file_ids)))
+    link_col = get_or_create_column(sheet, headers, PHOTO_LINK_COL)
+    if not (len(row) > link_col and row[link_col].strip()):
+        sheet.update_cell(row_number, link_col + 1, photo_view_link(order_number))
     return headers, row
 
 
@@ -3546,6 +3551,55 @@ def order_telegram_id(row, headers):
 def same_last10(a, b):
     da, db = normalize_phone(a), normalize_phone(b)
     return bool(da) and bool(db) and da[-10:] == db[-10:]
+
+
+# Посилання на перегляд фото в браузері (2026-12-07). Сторінку віддає API (mini): /photos/<номер>?s=<підпис>.
+# Підпис — HMAC від TELEGRAM_TOKEN, так само рахує api.py (photo_signature), окремий секрет не потрібен.
+PHOTO_VIEW_BASE = os.getenv("PHOTO_VIEW_BASE", "https://mini-mrip.onrender.com").rstrip("/")
+PHOTO_LINK_COL = "Фото (перегляд)"
+PHOTO_SOURCE_COLS = ("Фото", INTAKE_PHOTOS_COL, CLIENT_PHOTOS_COL)
+
+
+def photo_view_link(order_number: str) -> str:
+    sig = hmac.new(TELEGRAM_TOKEN.encode(), ("pralnya-photo:" + order_number).encode(), hashlib.sha256).hexdigest()[:24]
+    return f"{PHOTO_VIEW_BASE}/photos/{quote(order_number, safe='')}?s={sig}"
+
+
+def fill_photo_links() -> int:
+    """Ставить посилання «Фото (перегляд)» усім замовленням, де є фото, а посилання ще немає."""
+    values = sheet.get_all_values()
+    if len(values) < 2:
+        return 0
+    headers = values[0]
+    if not any(col in headers for col in PHOTO_SOURCE_COLS):
+        return 0
+    number_col = headers.index("Номер замовлення")
+    source_idx = [headers.index(col) for col in PHOTO_SOURCE_COLS if col in headers]
+    link_col = get_or_create_column(sheet, headers, PHOTO_LINK_COL)
+    updates = []
+    for row_number, row in enumerate(values[1:], start=2):
+        number = row[number_col].strip() if len(row) > number_col else ""
+        has_photo = any(len(row) > i and row[i].strip() for i in source_idx)
+        has_link = len(row) > link_col and row[link_col].strip()
+        if number and has_photo and not has_link:
+            updates.append({
+                "range": gspread.utils.rowcol_to_a1(row_number, link_col + 1),
+                "values": [[photo_view_link(number)]],
+            })
+    if updates:
+        sheet.batch_update(updates, value_input_option="RAW")
+    return len(updates)
+
+
+async def periodic_photo_links():
+    """Раз на 10 хв дописує посилання (нові замовлення з фото з бота й старі рядки)."""
+    await asyncio.sleep(60)
+    while True:
+        try:
+            await asyncio.to_thread(fill_photo_links)
+        except Exception:
+            logging.error("Посилання на фото не оновлено", exc_info=True)
+        await asyncio.sleep(600)
 
 
 async def send_photo_album(chat_id, file_ids, caption):
@@ -3722,7 +3776,10 @@ async def _finish_admin_photos(callback: CallbackQuery, order_number, photos, se
         logging.warning("Фото приймання не надіслано клієнту %s: %s", telegram_id, e)
         await callback.message.answer(f"💾 Фото збережено, але надіслати клієнту не вдалося: {esc(e)}")
         return
-    await callback.message.answer(f"✅ {len(photos)} фото збережено й надіслано клієнту ({esc(order_number)}).")
+    await callback.message.answer(
+        f"✅ {len(photos)} фото збережено й надіслано клієнту ({esc(order_number)}).\n"
+        f'<a href="{photo_view_link(order_number)}">Переглянути всі фото замовлення</a>'
+    )
 
 
 async def _finish_client_photos(callback: CallbackQuery, order_number, photos):
@@ -5102,6 +5159,7 @@ async def main():
     asyncio.create_task(periodic_seasonal())
     asyncio.create_task(periodic_abonement_reminders())
     asyncio.create_task(setup_menu_button())
+    asyncio.create_task(periodic_photo_links())
     
     # Настраиваем FastAPI-сервер uvicorn — саме він тримає порт живим для Render/АптаймБот
     port = int(os.environ.get("PORT", 8000))
