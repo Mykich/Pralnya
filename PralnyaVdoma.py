@@ -38,6 +38,7 @@ from aiogram.filters import Command
 from aiogram.types import ReplyKeyboardRemove
 from datetime import datetime, timedelta
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BufferedInputFile, FSInputFile
+from aiogram.types import WebAppInfo, MenuButtonWebApp
 from collections import Counter
 app = FastAPI()
 
@@ -138,6 +139,7 @@ logging.basicConfig(
 # PRICE_LIST / ITEM_ALIASES / PER_KG_ITEMS оновлюються у фоні раз на годину.
 from prices import (  # noqa: E402
     PRICE_LIST,
+    ATELIER_ITEMS,
     ITEM_ALIASES,
     PER_KG_ITEMS,
     periodic_prices,
@@ -2361,8 +2363,67 @@ async def back_to_main_menu(message: Message, state: FSMContext):
         )
 
 
+# Mini App — основний спосіб замовлення (план модернізації, крок 2.1, 2026-12-07):
+# каталог із цінами, знижка до оформлення, без помилок розпізнавання тексту.
+MINI_APP_URL = os.getenv("MINI_APP_URL", "https://mykich.github.io/mini/frontend/")
+MENU_BUTTON_TEXT = "Замовити"
+
+
+def order_choice_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Обрати речі в каталозі", web_app=WebAppInfo(url=MINI_APP_URL))],
+        [InlineKeyboardButton(text="Написати списком у чаті", callback_data="order:text")],
+    ])
+
+
+async def setup_menu_button():
+    """Кнопка «Замовити» біля поля вводу відкриває Mini App (для всіх чатів із ботом)."""
+    try:
+        await bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text=MENU_BUTTON_TEXT, web_app=WebAppInfo(url=MINI_APP_URL))
+        )
+    except Exception as e:
+        logging.warning(f"Кнопку меню Mini App не встановлено: {e}")
+
+
 @dp.message(F.text == "Здати речі")
 async def start_order(message: Message, state: FSMContext):
+    current_state = await state.get_state()
+    # Із незаповненої заявки в ательє / B2B переходимо до замовлення
+    if current_state in (ConsultationState.atelier.state, ConsultationState.b2b.state):
+        await state.clear()
+        current_state = None
+    if current_state is not None:
+        await message.answer(
+            "Ви вже оформлюєте замовлення.\n\n"
+            "Продовжіть поточне оформлення або натисніть «Скасувати замовлення».",
+            reply_markup=main_menu,
+        )
+        return
+    await message.answer(
+        "<b>Здати речі</b>\n\n"
+        "Найзручніше обрати речі в каталозі: ціни, Ваша знижка й підсумок видно одразу, "
+        "там же оберете час забору.\n\n"
+        "Або напишіть список у чаті, і адміністратор погодить вартість.",
+        reply_markup=order_choice_kb(),
+    )
+
+
+@dp.callback_query(F.data == "order:text")
+async def order_text_chosen(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if not callback.message:
+        return
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    fake = callback.message.model_copy(update={"from_user": callback.from_user, "text": "Здати речі"})
+    await start_text_order(fake, state)
+
+
+async def start_text_order(message: Message, state: FSMContext):
+    """Замовлення списком у чаті (як було до Mini App)."""
     current_state = await state.get_state()
 
     # Із незаповненої заявки в ательє / B2B переходимо до замовлення
@@ -2557,7 +2618,9 @@ def analyze_order_items(items_text):
         return total, recognized_items
 
     text = str(items_text).lower()
-    text = text.replace(",", " ")
+    # Кома лишається окремим знаком: вона відділяє позиції (див. «річ після послуги ательє» нижче)
+    text = text.replace(",", " , ")
+    text = text.replace("м²", "м2").replace("кв.м", "м2").replace("кв м", "м2")
     text = text.replace(".", " ")
 
     word_numbers = {
@@ -2596,8 +2659,13 @@ def analyze_order_items(items_text):
         pattern_digit = r"(\d+)\s+" + re.escape(alias_lower)
         match_digit = re.search(pattern_digit, text)
 
+        # «штори 6 м2», «кросівки 2 пари», «сорочка 3 шт» — кількість після назви з одиницею
+        match_after = re.search(re.escape(alias_lower) + r"\s+(\d+)\s*(?:м2|пар[аи]?|шт)\b", text)
+
         if match_digit:
             quantity = int(match_digit.group(1))
+        elif match_after:
+            quantity = int(match_after.group(1))
         else:
             for word, number in word_numbers.items():
                 pattern_word = (
@@ -2608,11 +2676,15 @@ def analyze_order_items(items_text):
                     quantity = number
                     break
 
+        is_atelier = item_name in ATELIER_ITEMS
         if item_name in PER_KG_ITEMS:
             item_total = 0  # ціна за кг — сума після зважування
         else:
             item_total = price * quantity
-        total += item_total
+        # Ательє не входить у суму прання: без знижки й поза накопиченням Club
+        # (як у Mini App і PRICING.md); вартість погоджує майстер після огляду
+        if not is_atelier:
+            total += item_total
 
         recognized_items.append(
             {
@@ -2620,16 +2692,44 @@ def analyze_order_items(items_text):
                 "quantity": quantity,
                 "price": price,
                 "total": item_total,
+                "atelier": is_atelier,
             }
         )
 
         # Прибираємо розпізнану фразу разом з її кількістю і ставимо роздільник «;»,
         # щоб число від сусідньої позиції не «перескочило» на наступну
-        # (раніше «2 сорочки, джинси» рахувалось як джинси × 2)
-        text = re.sub(r"(?:\d+\s+)?" + re.escape(alias_lower), " ; ", text)
+        # (раніше «2 сорочки, джинси» рахувалось як джинси × 2).
+        # Після послуги ательє прибираємо й назву речі, до якої вона стосується:
+        # «вкоротити рукави сорочки» — це не ще й прання сорочки.
+        tail = r"(?:\s+(?!(?:та|і|й|и|а)\b)[a-zа-яіїєґ'ʼ]+)?" if is_atelier else ""
+        unit = r"(?:\s+\d+\s*(?:м2|пар[аи]?|шт)\b)?"
+        text = re.sub(r"(?:\d+\s+)?" + re.escape(alias_lower) + unit + tail, " ; ", text)
         seen_items.add(item_name)
 
     return total, recognized_items
+
+
+def format_recognized_text(recognized_items):
+    """Блок «Розпізнано» для клієнта й адміністратора (HTML)."""
+    if not recognized_items:
+        return (
+            "\n\nНе вдалося автоматично розпізнати позиції з прайсу.\n"
+            "Адміністратор уточнить суму після огляду."
+        )
+    text = "\n\n<b>Розпізнано:</b>\n"
+    atelier = []
+    for item in recognized_items:
+        if item.get("atelier"):
+            atelier.append(item)
+        elif item["name"] in PER_KG_ITEMS:
+            text += f"• {item['name']} — {item['price']} грн/кг, сума після зважування\n"
+        else:
+            text += f"• {item['name']} × {item['quantity']} — {item['total']} грн\n"
+    if atelier:
+        text += "\n<b>Ательє</b> (окремо від прання, без знижки; майстер погодить вартість після огляду):\n"
+        for item in atelier:
+            text += f"• {item['name']} × {item['quantity']} — {item['total']} грн\n"
+    return text
 
 
 def build_recognized_table_text(recognized_items):
@@ -2641,6 +2741,8 @@ def build_recognized_table_text(recognized_items):
     for item in recognized_items:
         if item["name"] in PER_KG_ITEMS:
             parts.append(f"{item['name']} — {item['price']} грн/кг, після зважування")
+        elif item.get("atelier"):
+            parts.append(f"{item['name']} × {item['quantity']} — {item['total']} грн (ательє, окремо)")
         else:
             parts.append(f"{item['name']} × {item['quantity']} — {item['total']} грн")
 
@@ -2803,22 +2905,7 @@ async def confirm_order(message: Message, state: FSMContext):
         logging.error("Помилка запису в таблицю", exc_info=True)
     recognized_text = ""
 
-    if recognized_items:
-        recognized_text = "\n\n<b>Розпізнано:</b>\n"
-        for item in recognized_items:
-            if item["name"] in PER_KG_ITEMS:
-                recognized_text += (
-                    f"• {item['name']} — {item['price']} грн/кг, сума після зважування\n"
-                )
-            else:
-                recognized_text += (
-                    f"• {item['name']} × {item['quantity']} — " f"{item['total']} грн\n"
-                )
-    else:
-        recognized_text = (
-            "\n\nНе вдалося автоматично розпізнати позиції з прайсу.\n"
-            "Адміністратор уточнить суму після огляду."
-        )
+    recognized_text = format_recognized_text(recognized_items)
 
     if order_amount > 0:
         amount_text = f"Орієнтовна сума: <b>{order_amount} грн</b>{discount_line}"
@@ -2936,22 +3023,7 @@ async def confirm_order_auto_phone(message: Message, state: FSMContext):
 
     recognized_text = ""
 
-    if recognized_items:
-        recognized_text = "\n\n<b>Розпізнано:</b>\n"
-        for item in recognized_items:
-            if item["name"] in PER_KG_ITEMS:
-                recognized_text += (
-                    f"• {item['name']} — {item['price']} грн/кг, сума після зважування\n"
-                )
-            else:
-                recognized_text += (
-                    f"• {item['name']} × {item['quantity']} — " f"{item['total']} грн\n"
-                )
-    else:
-        recognized_text = (
-            "\n\nНе вдалося автоматично розпізнати позиції з прайсу.\n"
-            "Адміністратор уточнить суму після огляду."
-        )
+    recognized_text = format_recognized_text(recognized_items)
 
     if order_amount > 0:
         amount_text = f"Орієнтовна сума: <b>{order_amount} грн</b>{discount_line}"
@@ -4738,6 +4810,7 @@ async def main():
     asyncio.create_task(periodic_daily(EVENING_CHECK_TIME, build_evening_check, "Вечірня перевірка терміну"))
     asyncio.create_task(periodic_seasonal())
     asyncio.create_task(periodic_abonement_reminders())
+    asyncio.create_task(setup_menu_button())
     
     # Настраиваем FastAPI-сервер uvicorn — саме він тримає порт живим для Render/АптаймБот
     port = int(os.environ.get("PORT", 8000))

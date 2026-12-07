@@ -1,6 +1,6 @@
 # CURRENT_STATE — Пральня Вдома
 
-_Обновлено: 2026-12-02. Обновлять при каждом важном изменении и ставить дату._
+_Обновлено: 2026-12-07. Обновлять при каждом важном изменении и ставить дату._
 
 ## Бизнес
 
@@ -15,10 +15,10 @@ _Обновлено: 2026-12-02. Обновлять при каждом важн
 
 | Часть | Репозиторий | Хостинг | Последнее изменение в GitHub |
 |---|---|---|---|
-| Telegram-бот @CleanHomeKyivBot | Mykich/Pralnya (`PralnyaVdoma.py`) | Render | 2026-11-03 |
-| API для Mini App | Mykich/mini (`api.py`) | Render, `mini-mrip.onrender.com` | 2026-08-21 |
-| Mini App | Mykich/mini (`frontend/`) | GitHub Pages | 2026-08-21 |
-| Сайт | Mykich/pralnyavdoma | GitHub Pages | 2026-09-06 |
+| Telegram-бот @CleanHomeKyivBot | Mykich/Pralnya (`PralnyaVdoma.py`) | Render | 2026-12-07 (заказ через Mini App) |
+| API для Mini App | Mykich/mini (`api.py`) | Render, `mini-mrip.onrender.com` | 2026-12-07 (mini#20, `/api/quote`) |
+| Mini App | Mykich/mini (`frontend/`), `https://mykich.github.io/mini/frontend/` | GitHub Pages | 2026-12-07 (mini#20) |
+| Сайт | Mykich/pralnyavdoma | GitHub Pages | 2026-11-27 |
 | CRM | Google Sheet «Pralnya» | Google | живая |
 
 Все три репозитория публичные.
@@ -30,6 +30,12 @@ _Обновлено: 2026-12-02. Обновлять при каждом важн
 - Прайс в боте, ИИ-консультант: с 2026-11-27 один ассистент в API на Gemini для бота и Mini App, знает прайс, график, сроки, Club, политику повреждений, показывает заказы клиента, передаёт разговор админу. Проверен вживую 2026-12-01 (после mini#9).
 - Уведомления о смене статуса (каждые 5 мин), winback (раз в сутки), рейтинг после выполнения.
 - Кабинет клиента в Mini App, скидка Pralnya Club в API.
+
+## Модернизация 2026-12-07 (план: Claude Doc «План модернізації: сайт, бот, Mini App»)
+
+- Mini App (mini#20): оформление показывает количество, скидку Club/абонемента и итог до отправки (`POST /api/quote`, тот же расчёт, что у заказа); Club в API считается по Telegram ID или телефону (последние 10 цифр), как в боте; Tailwind собран в `frontend/tailwind.css` (без CDN, пересборка — `tools/css/README.md`); тёмная тема по настройке Telegram; нативные кнопки Telegram «Назад» и «Оформити замовлення».
+- Mini App (ветка `claude/miniapp-order-timeline`): шкала статуса и «Повторити замовлення» в кабинете.
+- Бот (эта ветка): «Здати речі» предлагает каталог Mini App или список в чате; кнопка меню «Замовити» открывает Mini App (`MINI_APP_URL`); в текстовом заказе ателье отдельно (без скидки, вне Club), «рукави сорочки» не добавляет стирку, «6 м2» / «2 пари» / «3 шт» после названия считаются.
 
 ## Стиль бота для клиента (решение 2026-12-03)
 
