@@ -1880,6 +1880,11 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
     start_arg = command.args
     print(f"✅ /start спрацював. start_arg = {start_arg}")
 
+    # Посилання з сайту «Оформити в Telegram» у блоці абонемента: ?start=private (2026-12-07)
+    if start_arg == "private":
+        await client_abonement(message, state)
+        return
+
     # Якщо користувач прийшов із сайту по посиланню ?start=order
     if start_arg == "order":
         await state.clear()
