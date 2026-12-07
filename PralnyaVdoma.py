@@ -3077,130 +3077,151 @@ async def confirm_order_auto_phone(message: Message, state: FSMContext):
 
 
 # ---------------- ПРАЙС --------------------
+# 2026-12-07 (модернізація 2.3): розділи прайсу відкриваються інлайн-кнопками під банером.
+# Перший розділ приходить одним повідомленням, далі кнопки лише змінюють це повідомлення,
+# тож у чаті не накопичується стрічка прайсів. Старі кнопки клавіатури (Прання, Ательє…)
+# працюють як раніше — вони беруть той самий текст із price_section_text().
+PRICE_SECTIONS = [
+    ("wash", "Прання"),
+    ("outer", "Верхній одяг"),
+    ("textile", "Домашній текстиль"),
+    ("atelier", "Ательє"),
+    ("b2b", "B2B / по кг"),
+    ("inspect", "Після огляду"),
+]
+
+PRICE_INTRO = (
+    "<b>Оберіть розділ прайсу:</b>\n\n"
+    "Прання — повсякденні речі, прасування, додаткові послуги\n"
+    "Верхній одяг — пуховики, куртки, пальта, взуття, аксесуари\n"
+    "Домашній текстиль — постіль, рушники, пледи, штори\n"
+    "Ательє — ремонт та підгонка одягу\n"
+    "B2B / по кг — для партій текстилю\n"
+    "Після огляду — складні речі"
+)
+
+
+def price_sections_kb(current=None):
+    buttons = [
+        InlineKeyboardButton(text=f"· {title} ·" if key == current else title, callback_data=f"price:{key}")
+        for key, title in PRICE_SECTIONS
+    ]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([InlineKeyboardButton(text="Обрати речі в каталозі", web_app=WebAppInfo(url=MINI_APP_URL))])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 @dp.message(F.text == "Прайс", any_state)
 async def open_price_menu(message: Message, state: FSMContext):
     await state.clear()
-
-    await send_banner(
-        message,
-        "price",
-        "<b>Оберіть розділ прайсу:</b>\n\n"
-        "Прання — повсякденні речі, прасування, додаткові послуги\n"
-        "Верхній одяг — пуховики, куртки, пальта, взуття, аксесуари\n"
-        "Домашній текстиль — постіль, рушники, пледи, штори\n"
-        "Ательє — ремонт та підгонка одягу\n"
-        "B2B / по кг — для партій текстилю\n"
-        "Після огляду — складні речі",
-        reply_markup=price_menu,
-    )
+    await send_banner(message, "price", PRICE_INTRO, reply_markup=price_sections_kb())
 
 
 def _price_block(key):
     return f"<b>{section_title(key)}</b>\n{section_lines(key)}"
 
 
-ORDER_HINT = "Щоб оформити замовлення, натисніть <b>«Здати речі»</b>."
+ORDER_HINT = "Щоб оформити замовлення, натисніть <b>«Здати речі»</b> або оберіть речі в каталозі."
 
 
-@dp.message(F.text == "Прання", any_state)
-async def price_washing(message: Message, state: FSMContext):
+def price_section_text(key):
+    if key == "wash":
+        return (
+            "<b>Прання</b>\n\n"
+            "Для речей щоденного використання, які можна прати у воді.\n\n"
+            f"{section_lines('clothing')}\n\n"
+            f"{_price_block('ironing')}\n\n"
+            f"{_price_block('extra')}\n\n"
+            f"{price_note()}"
+            f"{ORDER_HINT}"
+        )
+    if key == "outer":
+        return (
+            "<b>Верхній одяг</b>\n\n"
+            "Догляд за куртками, пуховиками, пальтами та сезонним одягом.\n\n"
+            f"{section_lines('outerwear')}\n\n"
+            f"{_price_block('aquaclean')}\n\n"
+            f"{_price_block('shoes')}\n\n"
+            f"{_price_block('accessories')}\n\n"
+            "Шкіра, замша, хутро та речі зі складним декором приймаються тільки після огляду.\n\n"
+            f"{price_note()}"
+            f"{ORDER_HINT}"
+        )
+    if key == "textile":
+        return (
+            "<b>Домашній текстиль</b>\n\n"
+            "Прання та догляд за текстилем для дому: постіль, рушники, пледи, ковдри, штори.\n\n"
+            f"{section_lines('textile')}\n\n"
+            f"{price_note()}"
+            f"{ORDER_HINT}"
+        )
+    if key == "atelier":
+        return (
+            "<b>Ательє</b>\n\n"
+            "Ремонт, підгонка та відновлення одягу. Ціни без вартості фурнітури.\n\n"
+            f"{section_lines('atelier')}\n"
+            "Підгонка по фігурі, заміна підкладки, реставрація — після огляду\n\n"
+            f"{price_note()}"
+            "Щоб оформити замовлення або консультацію, натисніть <b>«Здати речі»</b>."
+        )
+    if key == "b2b":
+        lines, minimum = b2b_text()
+        return (
+            "<b>B2B / прання по кг</b>\n\n"
+            "Для бізнесу, ОСББ, салонів, студій, апартаментів та регулярних партій текстилю.\n\n"
+            f"{lines}\n\n"
+            "B2B-тариф діє для партій одного типу тканини, кольору або призначення.\n\n"
+            "Змішані речі рахуються за роздрібним прайсом (поштучно).\n"
+            f"{minimum}"
+            "Для прорахунку напишіть нам кількість, тип текстилю та регулярність замовлень."
+        )
+    if key == "inspect":
+        return (
+            "<b>Речі, які приймаємо тільки після огляду</b>\n\n"
+            "Деякі вироби потребують попередньої оцінки, щоб ми могли безпечно підібрати спосіб чистки.\n\n"
+            "Приймаємо після огляду:\n"
+            f"{inspection_list()}\n"
+            "• штори / тюль\n\n"
+            "<b>Можемо відмовити у чистці</b>, якщо є високий ризик пошкодження виробу.\n\n"
+            "Остаточна вартість та можливість чистки визначаються після огляду технологом.\n"
+            "Перед початком роботи ми погоджуємо вартість із клієнтом.\n\n"
+            "Щоб передати річ на огляд, натисніть <b>«Здати речі»</b>."
+        )
+    return PRICE_INTRO
+
+
+@dp.callback_query(F.data.startswith("price:"))
+async def price_section_pressed(callback: CallbackQuery, state: FSMContext):
+    key = callback.data.split(":", 1)[1]
+    await callback.answer()
+    if not callback.message or key not in dict(PRICE_SECTIONS):
+        return
+    text, kb = price_section_text(key), price_sections_kb(current=key)
+    if callback.message.photo:
+        # Під банером — перший розділ надсилаємо окремим повідомленням (підпис фото обмежений 1024 символами)
+        await callback.message.answer(text, reply_markup=kb)
+        return
+    try:
+        await callback.message.edit_text(text, reply_markup=kb)
+    except Exception as e:
+        # «message is not modified» — клієнт натиснув той самий розділ
+        if "not modified" not in str(e):
+            logging.warning("Прайс: не вдалося змінити повідомлення: %s", e)
+            await callback.message.answer(text, reply_markup=kb)
+
+
+# Старі кнопки клавіатури прайсу (у клієнтів могла лишитись клавіатура до 2026-12-07)
+PRICE_BUTTON_KEYS = {title: key for key, title in PRICE_SECTIONS}
+
+
+@dp.message(F.text.in_(set(PRICE_BUTTON_KEYS)), any_state)
+async def price_section_from_keyboard(message: Message, state: FSMContext):
     await state.clear()
-
-    await message.answer(
-        "<b>Прання</b>\n\n"
-        "Для речей щоденного використання, які можна прати у воді.\n\n"
-        f"{section_lines('clothing')}\n\n"
-        f"{_price_block('ironing')}\n\n"
-        f"{_price_block('extra')}\n\n"
-        f"{price_note()}"
-        f"{ORDER_HINT}",
-        reply_markup=price_menu,
-    )
+    key = PRICE_BUTTON_KEYS[message.text]
+    await message.answer(price_section_text(key), reply_markup=price_sections_kb(current=key))
 
 
-@dp.message(F.text == "Верхній одяг", any_state)
-async def price_outerwear(message: Message, state: FSMContext):
-    await state.clear()
-
-    await message.answer(
-        "<b>Верхній одяг</b>\n\n"
-        "Догляд за куртками, пуховиками, пальтами та сезонним одягом.\n\n"
-        f"{section_lines('outerwear')}\n\n"
-        f"{_price_block('aquaclean')}\n\n"
-        f"{_price_block('shoes')}\n\n"
-        f"{_price_block('accessories')}\n\n"
-        "Шкіра, замша, хутро та речі зі складним декором приймаються тільки після огляду.\n\n"
-        f"{price_note()}"
-        f"{ORDER_HINT}",
-        reply_markup=price_menu,
-    )
-
-
-@dp.message(F.text == "Домашній текстиль", any_state)
-async def price_home_textile(message: Message, state: FSMContext):
-    await state.clear()
-
-    await message.answer(
-        "<b>Домашній текстиль</b>\n\n"
-        "Прання та догляд за текстилем для дому: постіль, рушники, пледи, ковдри, штори.\n\n"
-        f"{section_lines('textile')}\n\n"
-        f"{price_note()}"
-        f"{ORDER_HINT}",
-        reply_markup=price_menu,
-    )
-
-
-@dp.message(F.text == "Ательє", any_state)
-async def price_atelier(message: Message, state: FSMContext):
-    await state.clear()
-
-    await message.answer(
-        "<b>Ательє</b>\n\n"
-        "Ремонт, підгонка та відновлення одягу. Ціни без вартості фурнітури.\n\n"
-        f"{section_lines('atelier')}\n"
-        "Підгонка по фігурі, заміна підкладки, реставрація — після огляду\n\n"
-        f"{price_note()}"
-        "Щоб оформити замовлення або консультацію, натисніть <b>«Здати речі»</b>.",
-        reply_markup=price_menu,
-    )
-
-
-@dp.message(F.text == "B2B / по кг", any_state)
-async def price_b2b(message: Message, state: FSMContext):
-    await state.clear()
-    lines, minimum = b2b_text()
-
-    await message.answer(
-        "<b>B2B / прання по кг</b>\n\n"
-        "Для бізнесу, ОСББ, салонів, студій, апартаментів та регулярних партій текстилю.\n\n"
-        f"{lines}\n\n"
-        "B2B-тариф діє для партій одного типу тканини, кольору або призначення.\n\n"
-        "Змішані речі рахуються за роздрібним прайсом (поштучно).\n"
-        f"{minimum}"
-        "Для прорахунку напишіть нам кількість, тип текстилю та регулярність замовлень.",
-        reply_markup=price_menu,
-    )
-
-
-@dp.message(F.text == "Після огляду", any_state)
-async def price_after_inspection(message: Message, state: FSMContext):
-    await state.clear()
-
-    await message.answer(
-        "<b>Речі, які приймаємо тільки після огляду</b>\n\n"
-        "Деякі вироби потребують попередньої оцінки, щоб ми могли безпечно підібрати спосіб чистки.\n\n"
-        "Приймаємо після огляду:\n"
-        f"{inspection_list()}\n"
-        "• штори / тюль\n\n"
-        "<b>Можемо відмовити у чистці</b>, якщо є високий ризик пошкодження виробу.\n\n"
-        "Остаточна вартість та можливість чистки визначаються після огляду технологом.\n"
-        "Перед початком роботи ми погоджуємо вартість із клієнтом.\n\n"
-        "Щоб передати річ на огляд, натисніть <b>«Здати речі»</b>.",
-        reply_markup=price_menu,
-    )
-
-
-# ---------------- ПРАЙС --------------------
+# ---------------- ГРАФІК --------------------
 @dp.message(F.text == "Графік та доставка", any_state)
 async def open_schedule_menu(message: Message, state: FSMContext):
     await state.clear()
@@ -3638,180 +3659,199 @@ async def back_to_main_menu(message: Message, state: FSMContext):
     await message.answer("Ви повернулись до головного меню.", reply_markup=main_menu)
 
 
+# ---------------- ОСОБИСТИЙ КАБІНЕТ: розділи --------------------
+# 2026-12-07 (модернізація 2.3): кабінет — одне повідомлення з інлайн-кнопками
+# «Активні замовлення», «Історія», «Мій абонемент». Кнопки змінюють це саме повідомлення.
+# Старі кнопки клавіатури (Мої замовлення, Активне замовлення, Мій абонемент) працюють, як і раніше.
+NO_PROFILE_TEXT = "Спочатку скористайтесь функцією «Здати речі», щоб зареєструватись."
+
+CABINET_SECTIONS = [
+    ("active", "Активні замовлення"),
+    ("history", "Історія замовлень"),
+    ("abon", "Мій абонемент"),
+]
+
+
+def _cell(row, i, default="—"):
+    return row[i] if len(row) > i and str(row[i]).strip() != "" else default
+
+
+def _client_orders(telegram_id, client):
+    phone = normalize_phone(client.get("phone", ""))
+    return [
+        row for row in sheet.get_all_values()[1:]
+        if len(row) > 2 and order_belongs_to(row, telegram_id, phone)
+    ]
+
+
+def _order_is_active(row):
+    status = _cell(row, 8, "")
+    return "Скасовано" not in status and "Виконано" not in status
+
+
+def _recognized(row):
+    return _cell(row, 14, "Буде уточнено адміністратором")
+
+
+def cabinet_kb(current="home", extra_rows=None):
+    rows = list(extra_rows or [])
+    nav = [InlineKeyboardButton(text=title, callback_data=f"cab:{key}") for key, title in CABINET_SECTIONS if key != current]
+    rows += [nav[i:i + 2] for i in range(0, len(nav), 2)]
+    if current != "home":
+        rows.append([InlineKeyboardButton(text="До кабінету", callback_data="cab:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def cabinet_text(telegram_id, client):
+    name = client.get("name") or "Клієнт"
+    apartment = client.get("apartment", "—")
+    phone = normalize_phone(client.get("phone", ""))
+
+    user_orders = _client_orders(telegram_id, client)
+    active_orders = [row for row in user_orders if _order_is_active(row)]
+    total_sum = sum(parse_amount(_cell(row, 10, "0")) for row in user_orders if "Скасовано" not in _cell(row, 8, ""))
+
+    club_discount = get_club_discount_percent(total_sum)
+    abon_line = abon_status_line(get_abonement(telegram_id, client))
+    club_text = (
+        f"{club_discount}%"
+        if club_discount
+        else f"ще немає (від {CLUB_LEVELS[0][0]} грн замовлень)"
+    )
+    return (
+        "<b>Особистий кабінет</b>\n\n"
+        f"Ім’я: <b>{esc(name)}</b>\n"
+        f"Квартира: <b>{esc(apartment)}</b>\n"
+        f"Телефон: <b>{phone or '—'}</b>\n"
+        f"Знижка Pralnya Club: <b>{club_text}</b>\n"
+        + (f"{abon_line}\n" if abon_line else "")
+        + "\n"
+        f"Активних замовлень: <b>{len(active_orders)}</b>\n"
+        f"Усього замовлень: <b>{len(user_orders)}</b>\n"
+        f"Загальна сума: <b>{int(total_sum)} грн</b>\n\n"
+        "Оберіть розділ нижче."
+    )
+
+
+def active_orders_text(telegram_id, client):
+    active_orders = [row for row in _client_orders(telegram_id, client) if len(row) > 10 and _order_is_active(row)]
+    if not active_orders:
+        return "<b>Активні замовлення</b>\n\nУ Вас немає активних замовлень."
+    response = "<b>Ваші активні замовлення</b>\n\n"
+    for active in list(reversed(active_orders))[:5]:
+        response += (
+            f"Номер: <b>{_cell(active, 12)}</b> · {_cell(active, 0)}\n"
+            f"Квартира: <b>{esc(_cell(active, 3))}</b>\n\n"
+            f"Речі:\n{esc(_cell(active, 4))}\n\n"
+            f"Розпізнано:\n{_recognized(active)}\n\n"
+            f"Час: <b>{esc(_cell(active, 5))}</b>\n"
+            f"Статус: <b>{client_status(_cell(active, 8, 'Очікує'))}</b>\n"
+            f"Сума: <b>{_cell(active, 10, '0')} грн</b>\n\n"
+            "──────────────\n\n"
+        )
+    return response
+
+
+def orders_history_text(telegram_id, client):
+    user_orders = _client_orders(telegram_id, client)
+    if not user_orders:
+        return "<b>Історія замовлень</b>\n\nУ Вас ще немає замовлень."
+    name = client.get("name") or "Клієнт"
+    response = f"<b>Історія замовлень для {esc(name)}</b>\n\n"
+    for i, order in enumerate(list(reversed(user_orders))[:5], start=1):
+        response += (
+            f"{i}. <b>{_cell(order, 12)}</b> · {_cell(order, 0)}\n"
+            f"Речі: {esc(_cell(order, 4))}\n"
+            f"Розпізнано: {_recognized(order)}\n"
+            f"Статус: {client_status(_cell(order, 8, ''))}\n\n"
+        )
+    return response
+
+
+def abonement_view(telegram_id, client):
+    """Текст абонемента й кнопки «Оформити …» (без тієї, що вже діє)."""
+    abon = get_abonement(telegram_id, client)
+    cfg = abonement.private_config(PRICE_DATA)
+    status_block = abon_status_line(abon)
+    text = (
+        "<b>Абонемент Private</b>\n\n"
+        + (status_block + "\n\n" if status_block else "")
+        + "Щомісячний платіж зараховується на Ваш баланс, і з нього оплачуються замовлення. "
+        "Додатково Ви отримуєте:\n\n"
+        + abonement.describe_tiers(PRICE_DATA)
+        + "\n\nНевикористаний залишок переходить на наступний місяць. Якщо Ви вирішите відмовитися, "
+        "ми повернемо залишок повністю. Знижки не сумуються: діє більша з двох — абонемента або Pralnya Club."
+    )
+    buttons = [
+        [InlineKeyboardButton(text=f"Оформити {abonement.tier_label(t['amount'])}", callback_data=f"abonreq:{t['amount']}")]
+        for t in cfg["tiers"]
+        if not (abon["active"] and int(t["amount"]) == abon["amount"])
+    ]
+    return text, buttons
+
+
+def cabinet_view(key, telegram_id):
+    """(текст, клавіатура) розділу кабінету; None — клієнта ще немає в базі."""
+    client = get_client_by_telegram_id(telegram_id)
+    if key == "abon":
+        text, buttons = abonement_view(telegram_id, client or {})
+        return text, cabinet_kb("abon", buttons) if client else InlineKeyboardMarkup(inline_keyboard=buttons)
+    if not client:
+        return None
+    if key == "active":
+        return active_orders_text(telegram_id, client), cabinet_kb("active")
+    if key == "history":
+        return orders_history_text(telegram_id, client), cabinet_kb("history")
+    return cabinet_text(telegram_id, client), cabinet_kb("home")
+
+
+async def send_cabinet_view(message: Message, key: str):
+    try:
+        view = cabinet_view(key, message.from_user.id)
+    except Exception:
+        logging.error("Кабінет: помилка розділу %s", key, exc_info=True)
+        await message.answer("Не вдалося завантажити дані. Спробуйте, будь ласка, ще раз за хвилину.")
+        return
+    if view is None:
+        await message.answer(NO_PROFILE_TEXT, reply_markup=main_menu)
+        return
+    await message.answer(view[0], reply_markup=view[1])
+
+
+@dp.callback_query(F.data.startswith("cab:"))
+async def cabinet_section_pressed(callback: CallbackQuery, state: FSMContext):
+    key = callback.data.split(":", 1)[1]
+    await callback.answer()
+    if not callback.message or key not in {"home", "active", "history", "abon"}:
+        return
+    await state.clear()
+    try:
+        view = cabinet_view(key, callback.from_user.id)
+    except Exception:
+        logging.error("Кабінет: помилка розділу %s", key, exc_info=True)
+        await callback.message.answer("Не вдалося завантажити дані. Спробуйте, будь ласка, ще раз за хвилину.")
+        return
+    if view is None:
+        await callback.message.answer(NO_PROFILE_TEXT, reply_markup=main_menu)
+        return
+    try:
+        await callback.message.edit_text(view[0], reply_markup=view[1])
+    except Exception as e:
+        if "not modified" not in str(e):
+            logging.warning("Кабінет: не вдалося змінити повідомлення: %s", e)
+            await callback.message.answer(view[0], reply_markup=view[1])
+
+
 @dp.message(F.text == "Активне замовлення", any_state)
 async def active_order_from_account(message: Message, state: FSMContext):
     await state.clear()
-
-    telegram_id = message.from_user.id
-    client = get_client_by_telegram_id(telegram_id)
-
-    if not client:
-        await message.answer(
-            "Спочатку скористайтесь функцією 'Здати речі', щоб зареєструватись.",
-            reply_markup=main_menu,
-        )
-        return
-
-    phone = normalize_phone(client.get("phone", ""))
-
-    try:
-        orders = sheet.get_all_values()[1:]
-
-        active_orders = []
-
-        for row in orders:
-            if len(row) <= 10:
-                continue
-
-            if not order_belongs_to(row, telegram_id, phone):
-                continue
-
-            status = row[8] if len(row) > 8 else ""
-
-            if "Скасовано" in status:
-                continue
-
-            if "Виконано" in status:
-                continue
-
-            active_orders.append(row)
-
-        if not active_orders:
-            await message.answer(
-                "У Вас немає активних замовлень.",
-                reply_markup=account_kb,
-            )
-            return
-
-        active_orders = list(reversed(active_orders))
-
-        response = "<b>Ваші активні замовлення</b>\n\n"
-
-        for active in active_orders[:5]:
-            order_number = active[12] if len(active) > 12 else "—"
-            date = active[0] if len(active) > 0 else "—"
-            apartment = active[3] if len(active) > 3 else "—"
-            items = active[4] if len(active) > 4 else "—"
-            time_text = active[5] if len(active) > 5 else "—"
-            status = active[8] if len(active) > 8 else "Очікує"
-            amount = active[10] if len(active) > 10 else "0"
-            recognized = (
-                active[14]
-                if len(active) > 14 and active[14]
-                else "Буде уточнено адміністратором"
-            )
-
-            response += (
-                f"<b>Активне замовлення</b>\n\n"
-                f"Номер: <b>{order_number}</b> · {date}\n"
-                f"Квартира: <b>{esc(apartment)}</b>\n\n"
-                f"Речі:\n{esc(items)}\n\n"
-                f"Розпізнано:\n{recognized}\n\n"
-                f"Час: <b>{esc(time_text)}</b>\n"
-                f"Статус: <b>{client_status(status)}</b>\n"
-                f"Сума: <b>{amount} грн</b>\n\n"
-                "──────────────\n\n"
-            )
-
-        await message.answer(response, reply_markup=account_kb)
-
-    except Exception as e:
-        print(f"❌ Помилка активного замовлення: {e}")
-        logging.error("Помилка активного замовлення", exc_info=True)
-        await message.answer(
-            "Помилка при завантаженні активного замовлення.",
-            reply_markup=account_kb,
-        )
+    await send_cabinet_view(message, "active")
 
 
 @dp.message(F.text == "Мої замовлення", any_state)
 async def user_orders(message: Message, state: FSMContext):
     await state.clear()
-
-    telegram_id = message.from_user.id
-    client = get_client_by_telegram_id(telegram_id)
-
-    if not client:
-        await message.answer(
-            "Спочатку скористайтесь функцією 'Здати речі', щоб зареєструватись."
-        )
-        return
-
-    # Нормализуем телефон
-    phone = normalize_phone(client.get("phone", ""))
-    name = client.get("name", "Клієнт")
-
-    try:
-        orders = sheet.get_all_values()[1:]
-
-        user_orders = []
-
-        for row in orders:
-            if order_belongs_to(row, telegram_id, phone):
-                user_orders.append(row)
-
-        if not user_orders:
-            await message.answer("У Вас ще немає замовлень.")
-            return
-
-        last_orders = list(reversed(user_orders))
-
-        # Ищем последнее НЕ отменённое
-        latest_order = next(
-            (row for row in last_orders if len(row) > 6 and "Скасовано" not in row[6]),
-            None,
-        )
-
-        active_orders = [
-            row for row in last_orders if len(row) > 8 and "Скасовано" not in row[8]
-        ]
-
-        response = ""
-
-        # 📍 Активне замовлення
-        if active_orders:
-            active = active_orders[0]
-
-            recognized_active = (
-                active[14]
-                if len(active) > 14 and active[14]
-                else "Буде уточнено адміністратором"
-            )
-
-            response += (
-                f"<b>Активне замовлення</b>\n\n"
-                f"Номер: <b>{active[12]}</b> · {active[0]}\n"
-                f"Квартира: <b>{active[3]}</b>\n\n"
-                f"Речі:\n{active[4]}\n\n"
-                f"Розпізнано:\n{recognized_active}\n\n"
-                f"Час: <b>{active[5]}</b>\n"
-                f"Статус: <b>{client_status(active[8])}</b>\n"
-                f"Сума: <b>{active[10]} грн</b>\n\n"
-            )
-
-        # 🧾 Історія
-        response += f"<b>Історія замовлень для {esc(name)}:</b>\n\n"
-
-        for i, order in enumerate(last_orders[:5], start=1):
-            recognized = (
-                order[14]
-                if len(order) > 14 and order[14]
-                else "Буде уточнено адміністратором"
-            )
-
-            response += (
-                f"{i}. <b>{order[12]}</b> · {order[0]}\n"
-                f"Речі: {order[4]}\n"
-                f"Розпізнано: {recognized}\n"
-                f"Статус: {client_status(order[8])}\n\n"
-            )
-
-        await message.answer(response, parse_mode="HTML")
-
-    except Exception as e:
-        print(f"❌ Помилка при отриманні історії: {e}")
-        await message.answer("Помилка при завантаженні замовлень.")
-        logging.error("Помилка при отриманні історії", exc_info=True)
+    await send_cabinet_view(message, "history")
 
 
 def get_or_create_column(worksheet, headers, column_name):
@@ -4112,27 +4152,7 @@ def active_abonements_text():
 @dp.message(F.text == ABON_CLIENT_BUTTON, any_state)
 async def client_abonement(message: Message, state: FSMContext):
     await state.clear()
-    client = get_client_by_telegram_id(message.from_user.id) or {}
-    abon = get_abonement(message.from_user.id, client)
-    cfg = abonement.private_config(PRICE_DATA)
-    status_block = abon_status_line(abon)
-    text = (
-        "<b>Абонемент Private</b>\n\n"
-        + (status_block + "\n\n" if status_block else "")
-        + "Щомісячний платіж зараховується на Ваш баланс, і з нього оплачуються замовлення. "
-        "Додатково Ви отримуєте:\n\n"
-        + abonement.describe_tiers(PRICE_DATA)
-        + "\n\nНевикористаний залишок переходить на наступний місяць. Якщо Ви вирішите відмовитися, "
-        "ми повернемо залишок повністю. Знижки не сумуються: діє більша з двох — абонемента або Pralnya Club."
-    )
-    buttons = [
-        [InlineKeyboardButton(text=f"Оформити {abonement.tier_label(t['amount'])}", callback_data=f"abonreq:{t['amount']}")]
-        for t in cfg["tiers"]
-        if not (abon["active"] and int(t["amount"]) == abon["amount"])
-    ]
-    await message.answer(
-        text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else account_kb
-    )
+    await send_cabinet_view(message, "abon")
 
 
 @dp.callback_query(F.data.startswith("abonreq:"))
@@ -4400,10 +4420,7 @@ async def periodic_abonement_reminders():
 async def personal_account(message: Message, state: FSMContext):
     await state.clear()
 
-    telegram_id = message.from_user.id
-    client = get_client_by_telegram_id(telegram_id)
-
-    if not client:
+    if not get_client_by_telegram_id(message.from_user.id):
         await message.answer(
             "<b>Особистий кабінет</b>\n\n"
             "Поки що я не знайшов Ваш профіль у базі.\n\n"
@@ -4413,55 +4430,7 @@ async def personal_account(message: Message, state: FSMContext):
         )
         return
 
-    name = client.get("name", message.from_user.full_name or "Клієнт")
-    apartment = client.get("apartment", "—")
-    phone = normalize_phone(client.get("phone", ""))
-
-    orders = sheet.get_all_values()[1:]
-
-    user_orders = []
-    active_orders = []
-    total_sum = 0
-
-    for row in orders:
-        if len(row) <= 2:
-            continue
-
-        if order_belongs_to(row, telegram_id, phone):
-            user_orders.append(row)
-
-            status = row[8] if len(row) > 8 else ""
-            amount_text = row[10] if len(row) > 10 else "0"
-
-            if "Скасовано" not in status:
-                total_sum += parse_amount(amount_text)
-
-            if status and "Виконано" not in status and "Скасовано" not in status:
-                active_orders.append(row)
-
-    club_discount = get_club_discount_percent(total_sum)
-    abon_line = abon_status_line(get_abonement(telegram_id, client))
-    club_text = (
-        f"{club_discount}%"
-        if club_discount
-        else f"ще немає (від {CLUB_LEVELS[0][0]} грн замовлень)"
-    )
-
-    text = (
-        "<b>Особистий кабінет</b>\n\n"
-        f"Ім’я: <b>{esc(name)}</b>\n"
-        f"Квартира: <b>{esc(apartment)}</b>\n"
-        f"Телефон: <b>{phone or '—'}</b>\n"
-        f"Знижка Pralnya Club: <b>{club_text}</b>\n"
-        + (f"{abon_line}\n" if abon_line else "")
-        + "\n"
-        f"Активних замовлень: <b>{len(active_orders)}</b>\n"
-        f"Усього замовлень: <b>{len(user_orders)}</b>\n"
-        f"Загальна сума: <b>{int(total_sum)} грн</b>\n\n"
-        "Нижче Ви можете переглянути свої замовлення або повернутись у головне меню."
-    )
-
-    await message.answer(text, reply_markup=account_kb)
+    await send_cabinet_view(message, "home")
 
 
 # Вільний текст -> AI-асистент. Має бути ОСТАННІМ обробником повідомлень (ловить будь-який
