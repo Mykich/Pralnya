@@ -38,7 +38,7 @@ from aiogram.filters import Command
 from aiogram.types import ReplyKeyboardRemove
 from datetime import datetime, timedelta
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BufferedInputFile, FSInputFile
-from aiogram.types import WebAppInfo, MenuButtonWebApp
+from aiogram.types import WebAppInfo, MenuButtonWebApp, InputMediaPhoto
 from collections import Counter
 app = FastAPI()
 
@@ -894,15 +894,27 @@ async def show_order_photo(message: Message, state: FSMContext):
             f"📦 Статус: {status}"
         )
 
+        extra_photos = []
+        for col_name, label in ((INTAKE_PHOTOS_COL, "Фото приймання"), (CLIENT_PHOTOS_COL, "Фото клієнта")):
+            if col_name in headers:
+                idx = headers.index(col_name)
+                ids = (found_order[idx] if len(found_order) > idx else "").split()
+                if ids:
+                    extra_photos.append((label, ids))
+
         if photo_file_id:
             await bot.send_photo(
                 chat_id=message.chat.id, photo=photo_file_id, caption=caption
             )
-        else:
+        elif not extra_photos:
             await message.answer(
                 f"{caption}\n\n⚠️ Фото для цього замовлення не було додано.",
                 reply_markup=admin_kb,
             )
+        else:
+            await message.answer(caption)
+        for label, ids in extra_photos:
+            await send_photo_album(message.chat.id, ids, f"📷 {label}: {len(ids)}")
 
     except Exception as e:
         print(f"❌ Помилка при перегляді фото замовлення: {e}")
@@ -3395,7 +3407,10 @@ def quick_status_kb(order_number, current=None):
         mark = "• " if QUICK_STATUSES[i] == current else ""
         return InlineKeyboardButton(text=mark + QUICK_STATUSES[i], callback_data=f"qs:{i}:{order_number}")
 
-    return InlineKeyboardMarkup(inline_keyboard=[[btn(0), btn(1)], [btn(2), btn(3)]])
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [btn(0), btn(1)], [btn(2), btn(3)],
+        [InlineKeyboardButton(text="📷 Фото приймання", callback_data=f"ph:{order_number}")],
+    ])
 
 
 def set_order_status(order_number: str, new_status: str) -> bool:
@@ -3468,6 +3483,309 @@ async def quick_status_pressed(callback: CallbackQuery):
         pass  # та сама розмітка — Telegram відповідає «message is not modified»
     await callback.answer(f"✅ {new_status}. Клієнт отримає повідомлення за хвилину.")
     asyncio.create_task(notify_now())
+
+
+# ---------- Фото речей при прийманні (модернізація 2.4, 2026-12-07) ----------
+# Адміністратор: кнопка «📷 Фото приймання» під замовленням або /photo <номер> → надсилає фото
+# (по одному чи альбомом) → «Надіслати клієнту» або «Лише зберегти». Фото (file_id через пробіл)
+# лягають у колонку «Фото приймання» Лист1, клієнт отримує їх альбомом.
+# Клієнт: у кабінеті «Активні замовлення» → «Додати фото до замовлення» → фото йдуть адміну
+# і в колонку «Фото клієнта». Фото, додане під час оформлення, як і раніше в колонці «Фото».
+INTAKE_PHOTOS_COL = "Фото приймання"
+CLIENT_PHOTOS_COL = "Фото клієнта"
+PHOTO_SESSION_TTL = 30 * 60  # сек: стара незавершена сесія не чіпляє випадкові фото
+PHOTO_LIMIT = 30
+
+
+class PhotoUpload(StatesGroup):
+    collecting = State()
+
+
+_photo_sessions = {}  # user_id -> {"order", "photos": [file_id], "who": "admin"|"client", "started", "ack"}
+
+
+def find_order_row(order_number):
+    """(headers, номер рядка, рядок) замовлення в Лист1; рядок None — не знайдено."""
+    values = sheet.get_all_values()
+    if not values:
+        return [], None, None
+    headers = values[0]
+    col = headers.index("Номер замовлення")
+    for row_number, row in enumerate(values[1:], start=2):
+        if len(row) > col and row[col].strip() == order_number:
+            return headers, row_number, row
+    return headers, None, None
+
+
+def append_order_photos(order_number, column, file_ids):
+    """Дописує file_id у колонку замовлення. Повертає (headers, рядок) або (headers, None)."""
+    headers, row_number, row = find_order_row(order_number)
+    if not row_number:
+        return headers, None
+    col = get_or_create_column(sheet, headers, column)
+    existing = (row[col] if len(row) > col else "").split()
+    sheet.update_cell(row_number, col + 1, " ".join(existing + list(file_ids)))
+    return headers, row
+
+
+def order_telegram_id(row, headers):
+    """Telegram ID клієнта замовлення: колонка P, інакше пошук у Clients за телефоном."""
+    tg = row[15].strip() if len(row) > 15 else ""
+    if tg:
+        return tg
+    phone_col = headers.index("Телефон") if "Телефон" in headers else 2
+    phone = normalize_phone(row[phone_col]) if len(row) > phone_col else ""
+    if not phone:
+        return None
+    for client in sheet_clients.get_all_records():
+        if same_last10(client.get("phone", ""), phone):
+            return str(client.get("telegram_id") or "").strip() or None
+    return None
+
+
+def same_last10(a, b):
+    da, db = normalize_phone(a), normalize_phone(b)
+    return bool(da) and bool(db) and da[-10:] == db[-10:]
+
+
+async def send_photo_album(chat_id, file_ids, caption):
+    """Альбом по 10 фото; підпис — під першим фото."""
+    for start in range(0, len(file_ids), 10):
+        chunk = file_ids[start:start + 10]
+        if len(chunk) == 1:
+            await bot.send_photo(chat_id, chunk[0], caption=caption if start == 0 else None)
+        else:
+            media = [
+                InputMediaPhoto(media=fid, caption=caption if (start == 0 and i == 0) else None)
+                for i, fid in enumerate(chunk)
+            ]
+            await bot.send_media_group(chat_id, media)
+
+
+def photo_session_kb(who):
+    if who == "admin":
+        rows = [
+            [InlineKeyboardButton(text="✅ Надіслати клієнту", callback_data="phs:send")],
+            [InlineKeyboardButton(text="💾 Лише зберегти", callback_data="phs:save"),
+             InlineKeyboardButton(text="✖️ Скасувати", callback_data="phs:cancel")],
+        ]
+    else:
+        rows = [[
+            InlineKeyboardButton(text="Готово", callback_data="phs:send"),
+            InlineKeyboardButton(text="Скасувати", callback_data="phs:cancel"),
+        ]]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def start_photo_session(user_id, chat_message: Message, state: FSMContext, order_number, who):
+    _photo_sessions[user_id] = {"order": order_number, "photos": [], "who": who, "started": time.time(), "ack": None}
+    await state.set_state(PhotoUpload.collecting)
+    if who == "admin":
+        text = (
+            f"📷 Фото приймання для <b>{esc(order_number)}</b>\n\n"
+            "Надішліть фото речей (можна кілька одразу, альбомом). Потім оберіть дію нижче."
+        )
+    else:
+        text = (
+            f"Надішліть, будь ласка, фото речей до замовлення <b>{esc(order_number)}</b>. "
+            "Можна кілька одразу. Коли закінчите, натисніть «Готово»."
+        )
+    await chat_message.answer(text, reply_markup=photo_session_kb(who))
+
+
+@dp.callback_query(F.data.startswith("ph:"))
+async def intake_photo_button(callback: CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer()
+        return
+    await callback.answer()
+    order_number = callback.data.split(":", 1)[1]
+    if callback.message:
+        await start_photo_session(callback.from_user.id, callback.message, state, order_number, "admin")
+
+
+@dp.message(Command("photo"))
+async def intake_photo_command(message: Message, state: FSMContext, command: CommandObject):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    order_number = (command.args or "").strip()
+    if not order_number:
+        await message.answer("Вкажіть номер: <code>/photo PV-1733550000</code>")
+        return
+    try:
+        _, row_number, _ = await asyncio.to_thread(find_order_row, order_number)
+    except Exception:
+        logging.error("Фото приймання: помилка пошуку замовлення", exc_info=True)
+        await message.answer("❗ Не вдалося прочитати таблицю.")
+        return
+    if not row_number:
+        await message.answer(f"❗ Замовлення {esc(order_number)} не знайдено в Лист1.")
+        return
+    await start_photo_session(message.from_user.id, message, state, order_number, "admin")
+
+
+@dp.message(PhotoUpload.collecting, F.photo)
+async def photo_session_add(message: Message, state: FSMContext):
+    uid = message.from_user.id
+    session = _photo_sessions.get(uid)
+    if not session or time.time() - session["started"] > PHOTO_SESSION_TTL:
+        _photo_sessions.pop(uid, None)
+        await state.clear()
+        return
+    if len(session["photos"]) >= PHOTO_LIMIT:
+        return
+    session["photos"].append(message.photo[-1].file_id)
+    # Альбом приходить кількома повідомленнями — відповідаємо один раз, коли всі фото дійшли
+    if session["ack"]:
+        session["ack"].cancel()
+    session["ack"] = asyncio.create_task(_photo_session_ack(message, session))
+
+
+async def _photo_session_ack(message: Message, session):
+    try:
+        await asyncio.sleep(1.5)
+    except asyncio.CancelledError:
+        return
+    count = len(session["photos"])
+    if session["who"] == "admin":
+        text = f"Додано фото: <b>{count}</b>. Надішліть ще або оберіть дію."
+    else:
+        text = f"Додано фото: <b>{count}</b>. Можете надіслати ще або натиснути «Готово»."
+    await message.answer(text, reply_markup=photo_session_kb(session["who"]))
+
+
+@dp.callback_query(F.data.startswith("phs:"))
+async def photo_session_finish(callback: CallbackQuery, state: FSMContext):
+    action = callback.data.split(":", 1)[1]
+    uid = callback.from_user.id
+    session = _photo_sessions.get(uid)
+    await callback.answer()
+    if not session:
+        await state.clear()
+        return
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    if action == "cancel":
+        _photo_sessions.pop(uid, None)
+        await state.clear()
+        await callback.message.answer("Додавання фото скасовано.")
+        return
+    if not session["photos"]:
+        await callback.message.answer(
+            "Ще немає жодного фото. Надішліть фото або натисніть «Скасувати».",
+            reply_markup=photo_session_kb(session["who"]),
+        )
+        return
+    _photo_sessions.pop(uid, None)
+    await state.clear()
+    order_number, photos = session["order"], session["photos"]
+
+    if session["who"] == "admin":
+        await _finish_admin_photos(callback, order_number, photos, send=(action == "send"))
+    else:
+        await _finish_client_photos(callback, order_number, photos)
+
+
+async def _finish_admin_photos(callback: CallbackQuery, order_number, photos, send):
+    try:
+        headers, row = await asyncio.to_thread(append_order_photos, order_number, INTAKE_PHOTOS_COL, photos)
+    except Exception:
+        logging.error("Фото приймання: не вдалося зберегти", exc_info=True)
+        await callback.message.answer("❗ Не вдалося зберегти фото в таблицю. Спробуйте ще раз.")
+        return
+    if row is None:
+        await callback.message.answer(f"❗ Замовлення {esc(order_number)} не знайдено в Лист1.")
+        return
+    if not send:
+        await callback.message.answer(f"💾 Збережено {len(photos)} фото до {esc(order_number)}. Клієнту не надсилали.")
+        return
+    try:
+        telegram_id = await asyncio.to_thread(order_telegram_id, row, headers)
+    except Exception:
+        logging.error("Фото приймання: пошук клієнта", exc_info=True)
+        telegram_id = None
+    if not telegram_id:
+        await callback.message.answer(
+            f"💾 Фото збережено, але Telegram клієнта для {esc(order_number)} не знайдено, тож не надіслано."
+        )
+        return
+    caption = (
+        "<b>Фото Ваших речей при прийманні</b>\n\n"
+        f"Замовлення <b>{esc(order_number)}</b>. Ми фіксуємо стан речей перед роботою. "
+        "Якщо помітите щось важливе, напишіть нам у цей чат."
+    )
+    try:
+        await send_photo_album(int(telegram_id), photos, caption)
+    except Exception as e:
+        logging.warning("Фото приймання не надіслано клієнту %s: %s", telegram_id, e)
+        await callback.message.answer(f"💾 Фото збережено, але надіслати клієнту не вдалося: {esc(e)}")
+        return
+    await callback.message.answer(f"✅ {len(photos)} фото збережено й надіслано клієнту ({esc(order_number)}).")
+
+
+async def _finish_client_photos(callback: CallbackQuery, order_number, photos):
+    try:
+        _, row = await asyncio.to_thread(append_order_photos, order_number, CLIENT_PHOTOS_COL, photos)
+    except Exception:
+        logging.error("Фото клієнта: не вдалося зберегти", exc_info=True)
+        row = None
+    user = callback.from_user
+    admin_caption = (
+        f"📎 <b>Клієнт додав фото до замовлення {esc(order_number)}</b>\n"
+        f"{esc(user.full_name)}" + (f" (@{esc(user.username)})" if user.username else "")
+        + f"\nTelegram ID: <code>{user.id}</code>"
+        + ("" if row is not None else "\n⚠️ У таблицю не записано — збережіть фото вручну.")
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            await send_photo_album(admin_id, photos, admin_caption)
+        except Exception:
+            logging.error("Фото клієнта не надіслано адміну", exc_info=True)
+    await callback.message.answer(
+        f"Дякуємо! Фото ({len(photos)}) додано до замовлення <b>{esc(order_number)}</b>, адміністратор їх побачить.",
+        reply_markup=main_menu,
+    )
+
+
+# Клієнт: «Додати фото до замовлення» з кабінету
+@dp.callback_query(F.data == "cabphoto")
+async def client_photo_pick(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if not callback.message:
+        return
+    client = get_client_by_telegram_id(callback.from_user.id)
+    if not client:
+        await callback.message.answer(NO_PROFILE_TEXT, reply_markup=main_menu)
+        return
+    active = [
+        _cell(row, 12, "") for row in reversed(_client_orders(callback.from_user.id, client))
+        if _order_is_active(row) and _cell(row, 12, "")
+    ][:5]
+    if not active:
+        await callback.message.answer("У Вас немає активних замовлень, до яких можна додати фото.")
+        return
+    if len(active) == 1:
+        await start_photo_session(callback.from_user.id, callback.message, state, active[0], "client")
+        return
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=number, callback_data=f"cph:{number}")] for number in active
+    ])
+    await callback.message.answer("До якого замовлення додати фото?", reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("cph:"))
+async def client_photo_order_chosen(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    order_number = callback.data.split(":", 1)[1]
+    client = get_client_by_telegram_id(callback.from_user.id)
+    owned = client and any(
+        _cell(row, 12, "") == order_number for row in _client_orders(callback.from_user.id, client)
+    )
+    if not owned or not callback.message:
+        return
+    await start_photo_session(callback.from_user.id, callback.message, state, order_number, "client")
 
 
 # ---------- Навчання AI-консультанта: лист «AI_FAQ» ----------
@@ -3799,7 +4117,11 @@ def cabinet_view(key, telegram_id):
     if not client:
         return None
     if key == "active":
-        return active_orders_text(telegram_id, client), cabinet_kb("active")
+        text = active_orders_text(telegram_id, client)
+        extra = [] if "немає активних" in text else [
+            [InlineKeyboardButton(text="Додати фото до замовлення", callback_data="cabphoto")]
+        ]
+        return text, cabinet_kb("active", extra)
     if key == "history":
         return orders_history_text(telegram_id, client), cabinet_kb("history")
     return cabinet_text(telegram_id, client), cabinet_kb("home")
