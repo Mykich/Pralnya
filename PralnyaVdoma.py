@@ -1875,6 +1875,18 @@ def get_config_value(key):
         return None
 
 
+
+async def send_catalog_hint(message: Message):
+    """Перехід із сайту (?start=order): поруч із замовленням у чаті пропонуємо каталог Mini App (2026-12-07)."""
+    await message.answer(
+        "Або оберіть речі в каталозі застосунку: там одразу видно ціни, Вашу знижку й підсумок, "
+        "і там же можна обрати час забору.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Обрати речі в каталозі", web_app=WebAppInfo(url=MINI_APP_URL))]
+        ]),
+    )
+
+
 @dp.message(CommandStart())
 async def cmd_start(message: Message, command: CommandObject, state: FSMContext):
     start_arg = command.args
@@ -1913,6 +1925,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
                     reply_markup=order_process_kb,
                 )
                 await state.set_state(OrderLaundry.items)
+                await send_catalog_hint(message)
                 return
 
             # Якщо клієнт є, але квартири в базі немає —
@@ -1930,6 +1943,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
                 reply_markup=order_process_kb,
             )
             await state.set_state(OrderLaundry.apartment)
+            await send_catalog_hint(message)
             return
 
         # Якщо клієнта ще немає в базі —
@@ -1947,6 +1961,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
             reply_markup=order_process_kb,
         )
         await state.set_state(OrderLaundry.apartment)
+        await send_catalog_hint(message)
         return
 
     # Якщо користувач прийшов із сайту на консультацію ательє
