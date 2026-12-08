@@ -40,6 +40,7 @@ _Обновлено: 2026-11-27 (ИИ-ассистент v1). Ранее: 2026-1
 - `index.html` + Tailwind CDN, `services.js` (каталог `servicesData`, используется), `data.js` (старый каталог `SERVICES`, не используется), `app.js` (логика, адрес API `mini-mrip.onrender.com`).
 
 ### Сайт — `Mykich/pralnyavdoma`
+- Адрес: `https://pralnyavdoma.com.ua` (файл `CNAME`; старый `mykich.github.io/pralnyavdoma` перенаправляет). Прайс сайт берёт из `GET mini-mrip.onrender.com/api/prices`, поэтому домен есть в CORS API (mini#24).
 - Статический `index.html`, `style/`, `js/`, `img/`. Папка `textolite/` (PHP-редактор) лишняя.
 
 ## Google Sheet «Pralnya»
