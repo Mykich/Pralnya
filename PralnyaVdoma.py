@@ -3271,7 +3271,7 @@ async def send_schedule(message: Message, state: FSMContext):
         "Нд — вихідний\n\n"
         "Речі, передані пізніше, ми беремо в роботу наступного робочого дня.\n\n"
         "<b>Контакти:</b>\n"
-        "Телефон: +380 93 577 11 90\n"
+        "Телефон: +380 93 925 82 16\n"
         "E-mail: info@pralnyavdoma.com.ua\n"
         "Сайт: pralnyavdoma.com.ua"
     )
