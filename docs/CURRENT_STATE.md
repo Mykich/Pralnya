@@ -18,7 +18,7 @@ _Обновлено: 2026-12-07. Обновлять при каждом важн
 | Telegram-бот @CleanHomeKyivBot | Mykich/Pralnya (`PralnyaVdoma.py`) | Render | 2026-12-07 (заказ через Mini App) |
 | API для Mini App | Mykich/mini (`api.py`) | Render, `mini-mrip.onrender.com` | 2026-12-07 (mini#20, `/api/quote`) |
 | Mini App | Mykich/mini (`frontend/`), `https://mykich.github.io/mini/frontend/` | GitHub Pages | 2026-12-07 (mini#20) |
-| Сайт | Mykich/pralnyavdoma | GitHub Pages | 2026-11-27 |
+| Сайт | Mykich/pralnyavdoma, `https://pralnyavdoma.com.ua` (домен с 2026-12-08, hosting.in.ua, 1 год; DNS: A @ → 185.199.108–111.153, CNAME www → mykich.github.io) | GitHub Pages | 2026-12-08 (pralnyavdoma#10) |
 | CRM | Google Sheet «Pralnya» | Google | живая |
 
 Все три репозитория публичные.
