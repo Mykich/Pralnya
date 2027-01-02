@@ -87,10 +87,10 @@ def normalize_number(text):
     return re.sub(r"\s+", "", str(text or "")).upper()
 
 
-def register(dp, spreadsheet, bot, admin_ids, admin_kb, *, recognize_items, club_percent_for, esc):
+def register(dp, spreadsheet, bot, admin_ids, admin_kb, *, recognize_items, discount_for, esc):
     """
     recognize_items(text) -> (total, [{"name","price",...}])  — розпізнавання з прайсу бота
-    club_percent_for(telegram_id, phone, exclude_amount) -> int — знижка Pralnya Club
+    discount_for(telegram_id, phone, exclude_amount) -> (відсоток, назва) — більша з Pralnya Club і Private
     esc(text) -> str — екранування HTML
     """
 
@@ -183,14 +183,14 @@ def register(dp, spreadsheet, bot, admin_ids, admin_kb, *, recognize_items, club
     async def send_receipt(message, order, items, accepted_by=""):
         """Квитанція клієнту (текст + кнопка + PDF) і PDF адміну. Повертає True, якщо клієнт отримав."""
         exclude = R.parse_price(order.get("amount")) if order["sheet"] == "Лист1" else 0
-        percent = 0
+        percent, source = 0, ""
         if order["sheet"] == "Лист1":
             try:
-                percent = club_percent_for(order.get("tg"), order.get("phone"), exclude)
+                percent, source = discount_for(order.get("tg"), order.get("phone"), exclude)
             except Exception:
-                logging.error("Квитанція: не вдалося порахувати Pralnya Club", exc_info=True)
+                logging.error("Квитанція: не вдалося порахувати знижку", exc_info=True)
         subtotal, total = R.totals(items, percent)
-        pdf_bytes = R.build_pdf(order, items, percent, accepted_by)
+        pdf_bytes = R.build_pdf(order, items, percent, accepted_by, source)
         filename = f"Kvytantsiia_{order['number']}.pdf"
 
         try:
@@ -212,7 +212,7 @@ def register(dp, spreadsheet, bot, admin_ids, admin_kb, *, recognize_items, club
         kb = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="Підтверджую", callback_data=f"rcpt:{order['number']}"[:64])
         ]])
-        texts = R.telegram_texts(order, items, percent)
+        texts = R.telegram_texts(order, items, percent, source)
         try:
             for i, text in enumerate(texts):
                 last = i == len(texts) - 1

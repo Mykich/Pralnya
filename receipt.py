@@ -111,10 +111,10 @@ def risk_text(item):
     return f"є ризик, згода клієнта: {consent.lower()}"
 
 
-def totals(items, club_percent=0):
+def totals(items, percent=0):
     """(сума за прайсом, сума до сплати)."""
     subtotal = sum(parse_price(i.get(H_PRICE)) for i in items)
-    total = round(subtotal * (1 - club_percent / 100)) if club_percent else round(subtotal)
+    total = round(subtotal * (1 - percent / 100)) if percent else round(subtotal)
     return subtotal, total
 
 
@@ -122,7 +122,7 @@ def _e(value):
     return html.escape(str(value if value is not None else ""), quote=False)
 
 
-def telegram_texts(order, items, club_percent=0, limit=3800):
+def telegram_texts(order, items, percent=0, source="Pralnya Club", limit=3800):
     """
     Квитанція для Telegram (HTML). Повертає список повідомлень: якщо речей багато,
     текст ділиться на частини, кнопку «Підтверджую» ставлять під останньою.
@@ -147,11 +147,11 @@ def telegram_texts(order, items, club_percent=0, limit=3800):
         block += f"   Вартість: {fmt_money(parse_price(item.get(H_PRICE)))} ₴\n\n"
         blocks.append(block)
 
-    subtotal, total = totals(items, club_percent)
-    if club_percent:
+    subtotal, total = totals(items, percent)
+    if percent:
         tail = (
             f"За прайсом: {fmt_money(subtotal)} ₴\n"
-            f"Знижка Pralnya Club −{club_percent}%\n"
+            f"Знижка {source} −{percent}%\n"
             f"<b>До сплати: {fmt_money(total)} ₴</b>\n\n"
         )
     else:
@@ -175,7 +175,7 @@ def telegram_texts(order, items, club_percent=0, limit=3800):
     return messages
 
 
-def build_pdf(order, items, club_percent=0, accepted_by=""):
+def build_pdf(order, items, percent=0, accepted_by="", source="Pralnya Club"):
     """PDF-квитанція (A4) з місцями для підписів. Повертає bytes."""
     from fpdf import FPDF
     from fpdf.fonts import FontFace
@@ -226,11 +226,11 @@ def build_pdf(order, items, club_percent=0, accepted_by=""):
                 state, risk_text(item) or "—", fmt_money(parse_price(item.get(H_PRICE))),
             ))
 
-    subtotal, total = totals(items, club_percent)
+    subtotal, total = totals(items, percent)
     pdf.ln(2)
     pdf.set_font("DejaVu", "", 10)
-    if club_percent:
-        pdf.cell(0, 5, f"За прайсом: {fmt_money(subtotal)} ₴   ·   Знижка Pralnya Club −{club_percent}%",
+    if percent:
+        pdf.cell(0, 5, f"За прайсом: {fmt_money(subtotal)} ₴   ·   Знижка {source} −{percent}%",
                  align="R", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("DejaVu", "B", 11)
     pdf.cell(0, 7, f"До сплати: {fmt_money(total)} ₴", align="R", new_x="LMARGIN", new_y="NEXT")
