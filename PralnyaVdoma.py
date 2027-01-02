@@ -153,7 +153,7 @@ from prices import (  # noqa: E402
     inspection_list,
     PRICE_DATA,
 )
-import abonement  # noqa: E402  абонемент Private (той самий файл, що mini/abonement.py)
+import abonement  # noqa: E402  Private (той самий файл, що mini/abonement.py)
 
 
 def esc(value):
@@ -222,8 +222,8 @@ def apply_club_discount(amount, telegram_id, phone):
     return int(round(amount * (1 - percent / 100))), percent
 
 
-# --- Абонемент Private (рішення 2026-12-03, docs/PRICING.md розділ 7) ---
-# Дані: Clients «subscription» (рівень) і «subscription_expires» (сплачено до),
+# --- Private: сума на баланс, знижка одразу (рішення 2027-01-02, docs/PRICING.md розділ 7) ---
+# Дані: Clients «subscription» (рівень; терміну немає, «subscription_expires» не використовується),
 # журнал руху грошей — лист «💳 Баланс» (див. abonement.py).
 
 def get_balance_ws(create=False):
@@ -246,58 +246,62 @@ def get_balance_values():
 
 
 def get_abonement(telegram_id, client=None, values=None):
-    """Стан абонемента клієнта (abonement.status). Помилка читання -> «немає абонемента»."""
-    today = datetime.now().date()
+    """Стан Private клієнта (abonement.status). Помилка читання -> «немає Private»."""
     try:
         if client is None:
             client = get_client_by_telegram_id(telegram_id) or {}
         if values is None:
             values = get_balance_values()
-        return abonement.status(client, abonement.balance_of(values, telegram_id), today, PRICE_DATA)
+        return abonement.status(client, abonement.balance_of(values, telegram_id), PRICE_DATA)
     except Exception:
-        logging.error("Не вдалося прочитати абонемент", exc_info=True)
-        return abonement.status({}, 0.0, today, PRICE_DATA)
+        logging.error("Не вдалося прочитати Private", exc_info=True)
+        return abonement.status({}, 0.0, PRICE_DATA)
 
 
-def apply_best_discount(amount, telegram_id, phone):
+def order_discount(telegram_id, phone, exclude=0):
     """
-    Знижка до нового замовлення: більша з Pralnya Club та абонемента Private (не сумуються).
-    Повертає (сума зі знижкою, відсоток, назва знижки, стан абонемента).
+    Знижка до замовлення: більша з Pralnya Club та Private (не сумуються).
+    exclude — сума самого замовлення, якщо воно вже в таблиці (квитанція), щоб не рахувати його в накопичення.
+    Повертає (відсоток, назва знижки, стан Private).
     """
     abon = get_abonement(telegram_id)
     club = 0
     try:
-        club = get_club_discount_percent(get_client_total_spent(telegram_id, phone))
+        club = get_club_discount_percent(max(0.0, get_client_total_spent(telegram_id, phone) - exclude))
     except Exception:
         logging.error("Не вдалося порахувати знижку Pralnya Club", exc_info=True)
     percent, source = abonement.best_discount(club, abon)
+    return percent, source, abon
+
+
+def apply_best_discount(amount, telegram_id, phone):
+    """Повертає (сума зі знижкою, відсоток, назва знижки, стан Private)."""
+    percent, source, abon = order_discount(telegram_id, phone)
     if not amount or not percent:
         return amount, 0, "", abon
     return int(round(amount * (1 - percent / 100))), percent, source, abon
 
 
-def set_client_abonement(telegram_id, tier_amount, paid_until):
-    """Записує рівень і «сплачено до» в Clients (усі рядки цього telegram_id). Порожні значення = абонемент закрито."""
+def set_client_abonement(telegram_id, tier_amount):
+    """Записує рівень Private в Clients (усі рядки цього telegram_id). Порожнє значення = Private закрито."""
     headers = sheet_clients.row_values(1)
     tier_col = get_or_create_column(sheet_clients, headers, abonement.CLIENT_TIER_COL) + 1
-    exp_col = get_or_create_column(sheet_clients, headers, abonement.CLIENT_EXPIRES_COL) + 1
     ids = sheet_clients.col_values(1)
     found = False
     for row_number, value in enumerate(ids, start=1):
         if row_number > 1 and str(value).strip() == str(telegram_id):
             found = True
-            for col, val in ((tier_col, tier_amount), (exp_col, paid_until)):
-                sheet_clients.update(
-                    range_name=gspread.utils.rowcol_to_a1(row_number, col),
-                    values=[[str(val) if val else ""]],
-                    value_input_option="RAW",
-                )
+            sheet_clients.update(
+                range_name=gspread.utils.rowcol_to_a1(row_number, tier_col),
+                values=[[str(tier_amount) if tier_amount else ""]],
+                value_input_option="RAW",
+            )
     return found
 
 
 def settle_order_from_balance(telegram_id, order_number, amount, name="", phone=""):
     """
-    При «✅ Виконано» списує суму замовлення з балансу абонемента (скільки є).
+    При «✅ Виконано» списує суму замовлення з балансу клієнта (скільки є).
     Повторний виклик для того самого замовлення нічого не списує (перевірка за номером у журналі).
     Повертає (рядок для клієнта, повідомлення адміну або "").
     """
@@ -326,11 +330,18 @@ def settle_order_from_balance(telegram_id, order_number, amount, name="", phone=
         )
     to_pay = max(amount - debit, 0)
     client_text = (
-        f"\n\nСписано з балансу абонемента: <b>{abonement.money(debit)} грн</b>. "
+        f"\n\nСписано з балансу: <b>{abonement.money(debit)} грн</b>. "
         f"Залишок: <b>{abonement.money(balance)} грн</b>."
     )
     if to_pay:
         client_text += f"\nДо сплати: <b>{abonement.money(to_pay)} грн</b>."
+    if balance <= 0:
+        abon = get_abonement(telegram_id, values=values)
+        if abon["active"]:
+            client_text += (
+                f"\n\nБаланс використано. Ваша знижка {abon['discount']}% зберігається, "
+                "поповнювати баланс не обов’язково."
+            )
     return client_text, admin_text
 
 
@@ -576,7 +587,7 @@ account_kb = ReplyKeyboardMarkup(
         [KeyboardButton(text="Мої замовлення")],
         [
             KeyboardButton(text="Активне замовлення"),
-            KeyboardButton(text="Мій абонемент"),
+            KeyboardButton(text="Private"),
         ],
         [KeyboardButton(text="Головне меню")],
     ],
@@ -604,7 +615,7 @@ admin_kb = ReplyKeyboardMarkup(
         ],
         [KeyboardButton(text="📥 Приймання"), KeyboardButton(text="🧾 Квитанція")],
         [KeyboardButton(text="📣 Розсилка"), KeyboardButton(text="📢 Новини")],
-        [KeyboardButton(text="💳 Абонементи"), KeyboardButton(text="⚙️ Налаштування")],
+        [KeyboardButton(text="💳 Private"), KeyboardButton(text="⚙️ Налаштування")],
         [KeyboardButton(text="🔙 Назад")],
     ],
     resize_keyboard=True,
@@ -687,6 +698,8 @@ MENU_BUTTONS = {
     "Особистий кабінет",
     "Мої замовлення",
     "Активне замовлення",
+    "Private",
+    "💳 Private",
     "Мій абонемент",
     "💳 Абонементи",
     "Скасувати замовлення",
@@ -1375,9 +1388,7 @@ intake.register(
     ADMIN_IDS,
     admin_kb,
     recognize_items=lambda text: analyze_order_items(text),
-    club_percent_for=lambda tg, phone, exclude: get_club_discount_percent(
-        max(0.0, get_client_total_spent(tg, phone) - exclude)
-    ),
+    discount_for=lambda tg, phone, exclude: order_discount(tg, phone, exclude)[:2],
     esc=esc,
 )
 
@@ -1910,7 +1921,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
     start_arg = command.args
     print(f"✅ /start спрацював. start_arg = {start_arg}")
 
-    # Посилання з сайту «Оформити в Telegram» у блоці абонемента: ?start=private (2026-12-07)
+    # Посилання з сайту «Оформити в Telegram» у блоці Private: ?start=private (2026-12-07)
     if start_arg == "private":
         await client_abonement(message, state)
         return
@@ -2906,7 +2917,7 @@ async def confirm_order(message: Message, state: FSMContext):
     order_amount, club_discount, discount_source, abon = apply_best_discount(
         order_amount, message.from_user.id, phone
     )
-    # Колонка «Підписка» — рівень активного абонемента Private (інакше порожньо)
+    # Колонка «Підписка» — рівень Private (інакше порожньо)
     subscription_status = abon["label"] if abon["active"] else ""
     discount_line = (
         f"\nЗнижка ({discount_source}) −{club_discount}% (без знижки {amount_before_discount} грн)"
@@ -3031,7 +3042,7 @@ async def confirm_order_auto_phone(message: Message, state: FSMContext):
     order_amount, club_discount, discount_source, abon = apply_best_discount(
         order_amount, message.from_user.id, phone
     )
-    # Колонка «Підписка» — рівень активного абонемента Private (інакше порожньо)
+    # Колонка «Підписка» — рівень Private (інакше порожньо)
     subscription_status = abon["label"] if abon["active"] else ""
     discount_line = (
         f"\nЗнижка ({discount_source}) −{club_discount}% (без знижки {amount_before_discount} грн)"
@@ -3312,7 +3323,7 @@ async def back_to_main_from_schedule(message: Message, state: FSMContext):
 
 # Підписку прибрано 2026-11-25: діє лише програма лояльності Pralnya Club.
 # Обробник лишається для старих кнопок, які ще можуть бути на клавіатурі клієнта.
-# Старі кнопки «Підписка» (до 2026-11-25) ведуть на абонемент Private (рішення 2026-12-03).
+# Старі кнопки «Підписка» (до 2026-11-25) ведуть на Private.
 @dp.message(F.text.in_({"Підписка", "💳 Підписка", "Оформити підписку", "🔔 Оформити підписку"}), any_state)
 async def handle_subscription(message: Message, state: FSMContext):
     await client_abonement(message, state)
@@ -4078,14 +4089,14 @@ async def back_to_main_menu(message: Message, state: FSMContext):
 
 # ---------------- ОСОБИСТИЙ КАБІНЕТ: розділи --------------------
 # 2026-12-07 (модернізація 2.3): кабінет — одне повідомлення з інлайн-кнопками
-# «Активні замовлення», «Історія», «Мій абонемент». Кнопки змінюють це саме повідомлення.
+# «Активні замовлення», «Історія», «Private». Кнопки змінюють це саме повідомлення.
 # Старі кнопки клавіатури (Мої замовлення, Активне замовлення, Мій абонемент) працюють, як і раніше.
 NO_PROFILE_TEXT = "Спочатку скористайтесь функцією «Здати речі», щоб зареєструватись."
 
 CABINET_SECTIONS = [
     ("active", "Активні замовлення"),
     ("history", "Історія замовлень"),
-    ("abon", "Мій абонемент"),
+    ("abon", "Private"),
 ]
 
 
@@ -4186,23 +4197,22 @@ def orders_history_text(telegram_id, client):
 
 
 def abonement_view(telegram_id, client):
-    """Текст абонемента й кнопки «Оформити …» (без тієї, що вже діє)."""
+    """Текст про Private й кнопки «Внести …» (лише для рівнів, вищих за поточний; з рівнем — ще й поповнення)."""
     abon = get_abonement(telegram_id, client)
-    cfg = abonement.private_config(PRICE_DATA)
     status_block = abon_status_line(abon)
     text = (
-        "<b>Абонемент Private</b>\n\n"
+        "<b>Private: знижка одразу</b>\n\n"
         + (status_block + "\n\n" if status_block else "")
-        + "Щомісячний платіж зараховується на Ваш баланс, і з нього оплачуються замовлення. "
-        "Додатково Ви отримуєте:\n\n"
+        + "Ви вносите суму на свій баланс і отримуєте знижку з першого замовлення, без накопичення:\n\n"
         + abonement.describe_tiers(PRICE_DATA)
-        + "\n\nНевикористаний залишок переходить на наступний місяць. Якщо Ви вирішите відмовитися, "
-        "ми повернемо залишок повністю. Знижки не сумуються: діє більша з двох — абонемента або Pralnya Club."
+        + "\n\nЗ балансу оплачуються замовлення пральні. Терміну дії та щомісячних платежів немає, "
+        "залишок не згорає. Якщо передумаєте, повернемо весь невикористаний залишок.\n\n"
+        "Знижка не поширюється на послуги ательє і не сумується з Pralnya Club: діє більша з двох."
     )
     buttons = [
-        [InlineKeyboardButton(text=f"Оформити {abonement.tier_label(t['amount'])}", callback_data=f"abonreq:{t['amount']}")]
-        for t in cfg["tiers"]
-        if not (abon["active"] and int(t["amount"]) == abon["amount"])
+        [InlineKeyboardButton(text=f"Внести {abonement.money(t['amount'])} грн", callback_data=f"abonreq:{t['amount']}")]
+        for t in abonement.private_config(PRICE_DATA)["tiers"]
+        if int(t["amount"]) >= abon["amount"]
     ]
     return text, buttons
 
@@ -4370,7 +4380,7 @@ async def notify_completed_orders():
                 status, f"Статус Вашого замовлення оновлено: {client_status(status)}"
             )
 
-            # Абонемент Private: при «Виконано» сума списується з балансу (один раз на замовлення)
+            # Private: при «Виконано» сума списується з балансу (один раз на замовлення)
             if status == "✅ Виконано":
                 try:
                     abon_line, abon_admin = settle_order_from_balance(
@@ -4480,16 +4490,17 @@ async def handle_order_rating(callback: CallbackQuery):
 
 
 # ======================================================================
-# Абонемент Private: клієнт («Мій абонемент») і адміністратор («💳 Абонементи»)
-# Рішення 2026-12-03, docs/PRICING.md розділ 7. Оплата поки вручну (термінал, готівка,
+# Private: клієнт («Private») і адміністратор («💳 Private»)
+# Сума на баланс, знижка одразу, без терміну (2027-01-02, docs/PRICING.md розділ 7). Оплата поки вручну (термінал, готівка,
 # переказ, посилання LiqPay) — адміністратор фіксує її в боті, бот веде журнал «💳 Баланс».
 # ======================================================================
 
-ABON_CLIENT_BUTTON = "Мій абонемент"
-ABON_ADMIN_BUTTON = "💳 Абонементи"
+# Старі назви кнопок лишаються: вони ще можуть бути на клавіатурі
+ABON_CLIENT_BUTTONS = {"Private", "Мій абонемент"}
+ABON_ADMIN_BUTTONS = {"💳 Private", "💳 Абонементи"}
 ABON_TOPUP = "➕ Поповнити (інша сума)"
 ABON_REFUND = "↩️ Повернути залишок"
-ABON_CLOSE = "⛔ Закрити абонемент"
+ABON_CLOSE = "⛔ Закрити Private"
 ABON_METHODS = ["Термінал", "Готівка", "Переказ на рахунок", "LiqPay (посилання)"]
 ABON_CONFIRM = "✅ Підтвердити"
 ABON_CANCEL = "✖️ Скасувати"
@@ -4505,21 +4516,15 @@ class AbonAdmin(StatesGroup):
 
 
 def abon_pay_button(amount):
-    return f"💳 Оплата {abonement.tier_label(amount)}"
+    return f"💳 Внести {abonement.money(amount)}"
 
 
 def abon_status_line(abon):
-    """Рядок стану абонемента для клієнта (HTML)."""
+    """Рядок стану Private для клієнта (HTML)."""
     if not abon["tier"]:
         return ""
-    if abon["paused"]:
-        state_text = "активний, наступний платіж на паузі (на балансі достатньо коштів)"
-    elif abon["active"]:
-        state_text = f"активний, сплачено до {abonement.fmt_date(abon['expires'])}"
-    else:
-        state_text = "термін оплати минув, знижка абонемента не діє"
     return (
-        f"Абонемент: <b>{abon['label']}</b>, {state_text}\n"
+        f"Private: <b>знижка {abon['discount']}%</b>\n"
         f"Баланс: <b>{abonement.money(abon['balance'])} грн</b>"
     )
 
@@ -4550,7 +4555,7 @@ def admin_client_card(client, abon):
         f"👤 <b>{esc(client.get('name', ''))}</b>, тел. {esc(client.get('phone', '—'))}, "
         f"кв. {esc(client.get('apartment', '—'))}\n"
         f"Telegram ID: <code>{client.get('telegram_id')}</code>\n\n"
-        + (abon_status_line(abon) if abon["tier"] else f"Абонемента немає. Баланс: {abonement.money(abon['balance'])} грн")
+        + (abon_status_line(abon) if abon["tier"] else f"Private немає. Баланс: {abonement.money(abon['balance'])} грн")
     )
 
 
@@ -4560,17 +4565,16 @@ def active_abonements_text():
     for row in sheet_clients.get_all_records():
         abon = get_abonement(row.get("telegram_id"), row, values)
         if abon["tier"]:
-            mark = "⏸" if abon["paused"] else ("✅" if abon["active"] else "⚠️")
             lines.append(
-                f"{mark} {esc(row.get('name', ''))} — {abon['label']}, до {abonement.fmt_date(abon['expires'])}, "
+                f"{esc(row.get('name', ''))} — {abon['label']}, знижка {abon['discount']}%, "
                 f"баланс {abonement.money(abon['balance'])} грн"
             )
     if not lines:
-        return "Абонементів поки немає."
-    return "<b>Абонементи</b> (✅ активний, ⏸ платіж на паузі, ⚠️ минув термін):\n" + "\n".join(lines[:40])
+        return "Клієнтів із Private поки немає."
+    return "<b>Клієнти з Private</b>\n" + "\n".join(lines[:40])
 
 
-@dp.message(F.text == ABON_CLIENT_BUTTON, any_state)
+@dp.message(F.text.in_(ABON_CLIENT_BUTTONS), any_state)
 async def client_abonement(message: Message, state: FSMContext):
     await state.clear()
     await send_cabinet_view(message, "abon")
@@ -4585,27 +4589,28 @@ async def client_abonement_request(callback: CallbackQuery):
     user = callback.from_user
     client = get_client_by_telegram_id(user.id) or {}
     admin_text = (
-        f"💳 <b>Запит на абонемент {abonement.tier_label(amount)}</b>\n\n"
+        f"💳 <b>Запит на {abonement.tier_label(amount)}</b>\n\n"
         f"Клієнт: {esc(client.get('name') or user.full_name)}"
         + (f" (@{esc(user.username)})" if user.username else "")
         + f"\nТелефон: {esc(client.get('phone', '—'))}\nКвартира: {esc(client.get('apartment', '—'))}\n"
         f"Telegram ID: <code>{user.id}</code>\n\n"
-        "Погодьте спосіб оплати й закріплене вікно, після оплати внесіть її: «💳 Абонементи»."
+        "Погодьте спосіб оплати, після оплати внесіть її: «💳 Private»."
     )
     for admin_id in ADMIN_IDS:
         try:
             await bot.send_message(admin_id, admin_text)
         except Exception:
-            logging.error("Запит на абонемент не надіслано адміну", exc_info=True)
+            logging.error("Запит на Private не надіслано адміну", exc_info=True)
     await callback.answer()
     await callback.message.answer(
-        f"Дякуємо! Ми отримали Ваш запит на абонемент {abonement.tier_label(amount)}. "
-        "Адміністратор зв’яжеться з Вами, щоб погодити зручний спосіб оплати та закріплене вікно забору.",
+        f"Дякуємо! Ми отримали Ваш запит на {abonement.tier_label(amount)}. "
+        "Адміністратор зв’яжеться з Вами, щоб погодити зручний спосіб оплати. "
+        "Знижка почне діяти, щойно сума надійде на Ваш баланс.",
         reply_markup=account_kb,
     )
 
 
-@dp.message(F.text == ABON_ADMIN_BUTTON)
+@dp.message(F.text.in_(ABON_ADMIN_BUTTONS))
 async def admin_abonements(message: Message, state: FSMContext):
     if message.from_user.id not in ADMIN_IDS:
         return
@@ -4613,11 +4618,11 @@ async def admin_abonements(message: Message, state: FSMContext):
     try:
         overview = await asyncio.to_thread(active_abonements_text)
     except Exception:
-        logging.error("Список абонементів не прочитано", exc_info=True)
-        overview = "Не вдалося прочитати список абонементів."
+        logging.error("Список Private не прочитано", exc_info=True)
+        overview = "Не вдалося прочитати список клієнтів із Private."
     await message.answer(overview)
     await message.answer(
-        "Введіть телефон або Telegram ID клієнта, щоб внести оплату, поповнення чи повернення:",
+        "Введіть телефон або Telegram ID клієнта, щоб внести суму на баланс або оформити повернення:",
         reply_markup=kb([[ADMIN_BACK]]),
     )
     await state.set_state(AbonAdmin.client)
@@ -4671,14 +4676,14 @@ async def admin_abon_action(message: Message, state: FSMContext):
         abon = await asyncio.to_thread(get_abonement, client["telegram_id"], client)
         await state.update_data(op=abonement.OP_REFUND, amount=abon["balance"])
         await message.answer(
-            f"Повертаємо клієнту залишок {abonement.money(abon['balance'])} грн, абонемент буде закрито. Як повертаєте?",
+            f"Повертаємо клієнту весь залишок {abonement.money(abon['balance'])} грн, Private буде закрито. Як повертаєте?",
             reply_markup=kb([ABON_METHODS[:2], ABON_METHODS[2:], [ADMIN_BACK]]),
         )
         return await state.set_state(AbonAdmin.method)
     if message.text == ABON_CLOSE:
         await state.update_data(op="close", amount=0, method="")
         await message.answer(
-            "Закрити абонемент без повернення? Знижка абонемента перестане діяти, "
+            "Закрити Private без повернення? Знижка Private перестане діяти, "
             "залишок балансу (якщо є) і далі списуватиметься за замовлення.",
             reply_markup=kb([[ABON_CONFIRM, ABON_CANCEL]]),
         )
@@ -4723,7 +4728,6 @@ def save_abonement_operation(data, admin_name):
     client = data["client"]
     tg = str(client["telegram_id"]).strip()
     op, amount, method = data["op"], data.get("amount", 0), data.get("method", "")
-    today = datetime.now().date()
     abon = get_abonement(tg, client)
     ws = get_balance_ws(create=True)
 
@@ -4735,35 +4739,37 @@ def save_abonement_operation(data, admin_name):
         )
     new_balance = abon["balance"] + (-amount if op == abonement.OP_REFUND else (amount if op != "close" else 0))
 
-    if op == abonement.OP_PAYMENT:
-        tier = data["tier"]
-        paid_until = abonement.next_paid_until(abon["expires"] if abon["amount"] else None, today)
-        set_client_abonement(tg, tier, abonement.fmt_date(paid_until))
-        t = abonement.tier_by_amount(tier, PRICE_DATA)
-        client_text = (
-            f"Дякуємо! Оплату абонемента <b>{abonement.tier_label(tier)}</b> отримано.\n\n"
-            f"На балансі: <b>{abonement.money(new_balance)} грн</b>\n"
-            f"Знижка {t['discount']}% діє до <b>{abonement.fmt_date(paid_until)}</b>.\n\n"
-            "Закріплене вікно забору погодимо з Вами окремо."
-        )
-        admin_text = f"✅ Оплату внесено. Сплачено до {abonement.fmt_date(paid_until)}, баланс {abonement.money(new_balance)} грн."
-    elif op == abonement.OP_TOPUP:
-        client_text = f"Ваш баланс поповнено на <b>{abonement.money(amount)} грн</b>. На балансі: <b>{abonement.money(new_balance)} грн</b>."
-        admin_text = f"✅ Поповнення внесено. Баланс {abonement.money(new_balance)} грн."
+    if op in (abonement.OP_PAYMENT, abonement.OP_TOPUP):
+        # Рівень дає сам внесок (від 2 500 / 5 000 одним платежем, зокрема «інша сума»); менший внесок рівень не знижує
+        tier = abonement.tier_for_deposit(amount, PRICE_DATA)
+        if tier and int(tier["amount"]) > abon["amount"]:
+            set_client_abonement(tg, int(tier["amount"]))
+            client_text = (
+                f"Дякуємо! Ваш внесок <b>{abonement.money(amount)} грн</b> зараховано на баланс.\n\n"
+                f"На балансі: <b>{abonement.money(new_balance)} грн</b>\n"
+                f"Знижка <b>{tier['discount']}%</b> на послуги пральні діє з наступного замовлення. Терміну дії немає."
+            )
+            admin_text = (
+                f"✅ Внесено {abonement.money(amount)} грн. {abonement.tier_label(tier['amount'])}, "
+                f"знижка {tier['discount']}%, баланс {abonement.money(new_balance)} грн."
+            )
+        else:
+            client_text = f"Ваш баланс поповнено на <b>{abonement.money(amount)} грн</b>. На балансі: <b>{abonement.money(new_balance)} грн</b>."
+            admin_text = f"✅ Поповнення внесено. Баланс {abonement.money(new_balance)} грн."
     elif op == abonement.OP_REFUND:
-        set_client_abonement(tg, "", "")
+        set_client_abonement(tg, "")
         client_text = (
-            f"Повернення залишку <b>{abonement.money(amount)} грн</b> оформлено. Абонемент закрито.\n"
+            f"Повернення залишку <b>{abonement.money(amount)} грн</b> оформлено. Private закрито.\n"
             "Дякуємо, що були з нами. Pralnya Club і надалі діє для Ваших замовлень."
         )
-        admin_text = f"✅ Повернення {abonement.money(amount)} грн записано, абонемент закрито."
+        admin_text = f"✅ Повернення {abonement.money(amount)} грн записано, Private закрито."
     else:  # close
-        set_client_abonement(tg, "", "")
-        client_text = "Ваш абонемент Private закрито." + (
+        set_client_abonement(tg, "")
+        client_text = "Private закрито." + (
             f" Залишок {abonement.money(new_balance)} грн буде зараховано в оплату наступних замовлень."
             if new_balance > 0 else ""
         )
-        admin_text = "✅ Абонемент закрито."
+        admin_text = "✅ Private закрито."
     return tg, client_text, admin_text
 
 
@@ -4781,7 +4787,7 @@ async def admin_abon_confirm(message: Message, state: FSMContext):
             save_abonement_operation, data, message.from_user.full_name
         )
     except Exception:
-        logging.error("Операцію з абонементом не збережено", exc_info=True)
+        logging.error("Операцію з Private не збережено", exc_info=True)
         await message.answer("❗ Не вдалося зберегти операцію. Перевірте лист «💳 Баланс».", reply_markup=admin_kb)
         return
     try:
@@ -4789,52 +4795,6 @@ async def admin_abon_confirm(message: Message, state: FSMContext):
     except Exception as e:
         admin_text += f"\n⚠️ Клієнту повідомлення не доставлено: {e}"
     await message.answer(admin_text, reply_markup=admin_kb)
-
-
-async def periodic_abonement_reminders():
-    """
-    Щодня о 10:00: клієнтам з абонементом нагадуємо про платіж за 3 дні та в день оплати,
-    наступного дня після терміну повідомляємо, що знижка абонемента призупинена.
-    Платіж «на паузі» (на балансі більше двох платежів) — без нагадувань. Адміну — зведення.
-    """
-    while True:
-        await asyncio.sleep(seconds_until_hm(ABON_REMINDER_TIME))
-        try:
-            clients = await asyncio.to_thread(sheet_clients.get_all_records)
-            values = await asyncio.to_thread(get_balance_values)
-            today = datetime.now().date()
-            summary = []
-            for row in clients:
-                tg = str(row.get("telegram_id", "")).strip()
-                abon = abonement.status(row, abonement.balance_of(values, tg), today, PRICE_DATA)
-                if not tg or not abon["tier"] or abon["paused"] or not abon["expires"]:
-                    continue
-                days_left = (abon["expires"] - today).days
-                if days_left in (3, 0):
-                    when = "сьогодні" if days_left == 0 else f"до {abonement.fmt_date(abon['expires'])}"
-                    text = (
-                        f"Нагадуємо: наступний платіж за абонемент <b>{abon['label']}</b> — {when}.\n"
-                        f"Зараз на балансі: <b>{abonement.money(abon['balance'])} грн</b>.\n\n"
-                        "Оплатити можна терміналом або готівкою під час забору, переказом на рахунок "
-                        "чи за посиланням. Напишіть нам, як Вам зручніше."
-                    )
-                elif days_left == -1:
-                    text = (
-                        f"Термін оплати абонемента <b>{abon['label']}</b> минув, тому знижка абонемента "
-                        "тимчасово не діє. Залишок балансу збережено. Після оплати знижка відновиться."
-                    )
-                else:
-                    continue
-                summary.append(f"{esc(row.get('name', ''))} — {abon['label']}, {'термін минув' if days_left < 0 else f'платіж через {days_left} дн.'}")
-                try:
-                    await bot.send_message(int(tg), text)
-                except Exception as e:
-                    logging.warning(f"Нагадування про абонемент не доставлено {tg}: {e}")
-            if summary and ADMIN_IDS:
-                await bot.send_message(ADMIN_IDS[0], "💳 <b>Абонементи сьогодні</b>\n" + "\n".join(summary))
-        except Exception:
-            logging.error("Нагадування про абонементи не вдалися", exc_info=True)
-        await asyncio.sleep(60)
 
 
 @dp.message(F.text == "Особистий кабінет", any_state)
@@ -5032,9 +4992,6 @@ async def periodic_backup():
         await asyncio.sleep(60)
 
 
-ABON_REMINDER_TIME = "10:00"  # нагадування про платіж за абонемент Private
-
-
 def seconds_until_hm(hm: str) -> float:
     hour, minute = (int(x) for x in hm.split(":"))
     now = datetime.now()
@@ -5199,7 +5156,6 @@ async def main():
     asyncio.create_task(periodic_daily(DIGEST_TIME, build_morning_digest, "Ранкове зведення"))
     asyncio.create_task(periodic_daily(EVENING_CHECK_TIME, build_evening_check, "Вечірня перевірка терміну"))
     asyncio.create_task(periodic_seasonal())
-    asyncio.create_task(periodic_abonement_reminders())
     asyncio.create_task(setup_menu_button())
     asyncio.create_task(periodic_photo_links())
     

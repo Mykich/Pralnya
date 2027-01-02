@@ -1,25 +1,27 @@
 """
-Абонемент «Private» (рішення власника 2026-12-03, Pralnya/docs/PRICING.md, розділ 7).
+«Private» — поповнення балансу зі знижкою одразу (рішення власника 2027-01-02, Pralnya/docs/PRICING.md, розділ 7).
+До 2027-01-02 це був щомісячний абонемент, звідси назва файлу й частини функцій.
 
 Той самий файл лежить у двох репозиторіях: mini/abonement.py (API) і Pralnya/abonement.py (бот).
 Змінюєте логіку — змініть обидва.
 
 Де зберігаються дані (Google Sheet «Pralnya»):
-  • Clients, колонка «subscription» — рівень абонемента (2500 або 5000), порожньо = немає;
-    колонка «subscription_expires» — до якої дати сплачено (ДД.ММ.РРРР).
-  • Лист «💳 Баланс» — журнал руху грошей: оплата / поповнення (+), списання за замовлення
+  • Clients, колонка «subscription» — рівень Private (2500 або 5000), порожньо = немає.
+    Колонка «subscription_expires» більше не використовується: терміну в Private немає.
+  • Лист «💳 Баланс» — журнал руху грошей: внесення / поповнення (+), списання за замовлення
     та повернення (−). Баланс клієнта = сума колонки «Сума» по його telegram_id.
     Окремої колонки «Баланс» немає навмисно: журнал — єдине джерело, розходитись нічому.
 
 Правила:
-  • знижка рівня діє, поки абонемент активний: сплачено до дати >= сьогодні,
-    або залишок на балансі більший за pause_multiplier місячних платежів (платіж «на паузі»);
-  • клієнт отримує більшу зі знижок: рівень абонемента або Pralnya Club за накопиченням;
-  • при «✅ Виконано» сума замовлення списується з балансу (скільки є), решту клієнт доплачує.
+  • внесок від 2 500 / 5 000 грн одним платежем одразу дає знижку рівня, без накопичення;
+  • терміну дії й щомісячних платежів немає; рівень діє, поки клієнт не забере залишок.
+    Коли баланс витрачено на прання, клієнт і так досяг того самого рівня Pralnya Club;
+  • клієнт отримує більшу зі знижок: рівень Private або Pralnya Club за накопиченням;
+  • при «✅ Виконано» сума замовлення списується з балансу (скільки є), решту клієнт доплачує;
+  • повернення: віддаємо весь залишок, рівень закривається, далі знижка лише за Pralnya Club.
 """
 
-from datetime import date, datetime
-import calendar
+from datetime import datetime
 import re
 
 BALANCE_SHEET = "💳 Баланс"
@@ -29,22 +31,18 @@ BALANCE_HEADERS = [
 ]
 COL_TG, COL_OP, COL_SUM, COL_ORDER = 1, 4, 5, 6  # індекси в рядку журналу
 
-OP_PAYMENT = "Оплата абонемента"
+OP_PAYMENT = "Внесення Private"
 OP_TOPUP = "Поповнення"
 OP_DEBIT = "Списання"
 OP_REFUND = "Повернення"
 
 CLIENT_TIER_COL = "subscription"
-CLIENT_EXPIRES_COL = "subscription_expires"
 
 DEFAULT_PRIVATE = {
-    "name": "Абонемент Private",
-    "pause_multiplier": 2,
+    "name": "Private",
     "tiers": [
-        {"amount": 2500, "discount": 5, "windows_per_week": 1,
-         "free": ["виведення плям", "кондиціонування"]},
-        {"amount": 5000, "discount": 10, "windows_per_week": 2,
-         "free": ["виведення плям", "кондиціонування", "дрібний ремонт (ґудзик, шов)"]},
+        {"amount": 2500, "discount": 5},
+        {"amount": 5000, "discount": 10},
     ],
 }
 
@@ -59,6 +57,12 @@ def tier_by_amount(amount, price_data=None):
         if int(tier["amount"]) == int(amount or 0):
             return tier
     return None
+
+
+def tier_for_deposit(amount, price_data=None):
+    """Найвищий рівень, на який вистачає внеску: 2500–4999 -> 2500, від 5000 -> 5000, менше -> None."""
+    fits = [t for t in private_config(price_data)["tiers"] if int(t["amount"]) <= (amount or 0)]
+    return max(fits, key=lambda t: int(t["amount"])) if fits else None
 
 
 def money(value) -> str:
@@ -81,32 +85,6 @@ def parse_amount(value) -> float:
         return float(text) if text not in ("", "-", ".") else 0.0
     except ValueError:
         return 0.0
-
-
-def parse_date(value):
-    text = str(value or "").strip()
-    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d.%m.%y"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
-def fmt_date(d) -> str:
-    return d.strftime("%d.%m.%Y") if d else "—"
-
-
-def add_month(d: date) -> date:
-    """31.01 -> 28/29.02; 15.12 -> 15.01."""
-    year, month = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
-    return d.replace(year=year, month=month, day=min(d.day, calendar.monthrange(year, month)[1]))
-
-
-def next_paid_until(current_expires, today: date) -> date:
-    """Оплата продовжує абонемент на місяць: від дати оплаченого кінця, якщо вона ще не минула, інакше від сьогодні."""
-    base = current_expires if current_expires and current_expires >= today else today
-    return add_month(base)
 
 
 def _rows(values):
@@ -139,33 +117,28 @@ def debit_for_order(values, order_number):
     return found
 
 
-def status(client: dict, balance: float, today: date, price_data=None) -> dict:
+def status(client: dict, balance: float, price_data=None) -> dict:
     """
-    Стан абонемента клієнта. client — рядок листа Clients як dict (get_all_records).
-    Повертає: tier (dict|None), amount, label, active, paused, expires (date|None), balance, discount.
+    Стан Private клієнта. client — рядок листа Clients як dict (get_all_records).
+    Повертає: tier (dict|None), amount, label, active, balance, discount.
     """
-    client = client or {}
-    amount = int(parse_amount(client.get(CLIENT_TIER_COL, "")))
+    amount = int(parse_amount((client or {}).get(CLIENT_TIER_COL, "")))
     tier = tier_by_amount(amount, price_data) if amount else None
-    expires = parse_date(client.get(CLIENT_EXPIRES_COL, ""))
-    result = {
-        "tier": tier, "amount": amount if tier else 0, "label": tier_label(amount) if tier else "",
-        "active": False, "paused": False, "expires": expires, "balance": balance, "discount": 0,
+    return {
+        "tier": tier,
+        "amount": amount if tier else 0,
+        "label": tier_label(amount) if tier else "",
+        "active": bool(tier),
+        "balance": balance,
+        "discount": int(tier["discount"]) if tier else 0,
     }
-    if not tier:
-        return result
-    multiplier = private_config(price_data).get("pause_multiplier", 2)
-    result["paused"] = balance > multiplier * amount
-    result["active"] = result["paused"] or bool(expires and expires >= today)
-    result["discount"] = int(tier["discount"]) if result["active"] else 0
-    return result
 
 
 def best_discount(club_percent: int, abon: dict):
-    """(відсоток, назва) — більша зі знижок: Club або абонемент. Знижки не сумуються."""
+    """(відсоток, назва) — більша зі знижок: Club або Private. Знижки не сумуються."""
     abon_percent = (abon or {}).get("discount", 0) or 0
     if abon_percent and abon_percent >= club_percent:
-        return abon_percent, f"абонемент {abon['label']}"
+        return abon_percent, abon["label"]
     if club_percent:
         return club_percent, "Pralnya Club"
     return 0, ""
@@ -181,14 +154,7 @@ def balance_row(telegram_id, name, phone, operation, amount, order_number="", me
 
 def describe_tiers(price_data=None) -> str:
     """Опис рівнів для клієнта (HTML Telegram)."""
-    lines = []
-    for t in private_config(price_data)["tiers"]:
-        windows = t.get("windows_per_week", 1)
-        windows_text = "закріплене вікно забору раз на тиждень" if windows == 1 else f"закріплені вікна забору {windows} рази на тиждень"
-        lines.append(f"<b>{tier_label(t['amount'])} грн / місяць</b>")
-        lines.append(f"• знижка {t['discount']}% одразу, без накопичення")
-        lines.append(f"• {windows_text}")
-        if t.get("free"):
-            lines.append(f"• без доплати: {', '.join(t['free'])}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    return "\n".join(
+        f"• <b>{money(t['amount'])} грн</b> на баланс — знижка <b>{t['discount']}%</b>"
+        for t in private_config(price_data)["tiers"]
+    )
